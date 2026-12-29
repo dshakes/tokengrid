@@ -11,7 +11,8 @@ use std::time::Duration;
 use anyhow::Result;
 use serde::Serialize;
 
-/// One replica-count change on one workload.
+/// One integer change on one target: replicas on a Deployment, GPUs in a Kueue
+/// quota, a route's weight on a gateway. A positive change consumes capacity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Step {
     pub target: String,
@@ -41,13 +42,16 @@ pub enum Event {
         step: Step,
         reason: String,
     },
+    /// Not attempted: it would use capacity that an earlier, stale step did not free.
+    Skipped {
+        step: Step,
+    },
 }
 
-/// Something that can change replica counts: a Deployment today; Kueue quotas,
-/// llm-d pools or Dynamo budgets implement the same two calls.
+/// Something with integer settings that can be read and written by target name.
 pub trait Adapter {
-    fn replicas(&self, target: &str) -> impl Future<Output = Result<i32>>;
-    fn set_replicas(&self, target: &str, n: i32) -> impl Future<Output = Result<()>>;
+    fn get(&self, target: &str) -> impl Future<Output = Result<i32>>;
+    fn set(&self, target: &str, n: i32) -> impl Future<Output = Result<()>>;
 }
 
 /// Says whether the fleet is still meeting its target.
@@ -75,9 +79,14 @@ pub async fn run<A: Adapter, V: Verifier>(
     settle: Duration,
 ) -> Result<(Vec<Event>, bool)> {
     let mut log = Vec::new();
+    let mut stale = false;
     for step in steps {
         log.push(Event::Proposed { step: step.clone() });
-        let found = match adapter.replicas(&step.target).await {
+        if stale && step.to > step.from {
+            log.push(Event::Skipped { step: step.clone() });
+            continue;
+        }
+        let found = match adapter.get(&step.target).await {
             Ok(n) => n,
             Err(e) => {
                 log.push(Event::RolledBack {
@@ -92,10 +101,11 @@ pub async fn run<A: Adapter, V: Verifier>(
                 step: step.clone(),
                 found,
             });
+            stale = true;
             continue;
         }
         let outcome = async {
-            adapter.set_replicas(&step.target, step.to).await?;
+            adapter.set(&step.target, step.to).await?;
             log.push(Event::Applied { step: step.clone() });
             tokio::time::sleep(settle).await;
             verifier.healthy().await
@@ -109,7 +119,7 @@ pub async fn run<A: Adapter, V: Verifier>(
             Ok(false) => "latency target missed after the change".to_owned(),
             Err(e) => format!("{e:#}"),
         };
-        adapter.set_replicas(&step.target, step.from).await?;
+        adapter.set(&step.target, step.from).await?;
         log.push(Event::RolledBack {
             step: step.clone(),
             reason,
@@ -144,10 +154,10 @@ mod tests {
         }
     }
     impl Adapter for Fake {
-        async fn replicas(&self, target: &str) -> Result<i32> {
+        async fn get(&self, target: &str) -> Result<i32> {
             Ok(self.get(target))
         }
-        async fn set_replicas(&self, target: &str, n: i32) -> Result<()> {
+        async fn set(&self, target: &str, n: i32) -> Result<()> {
             if self.fail_set {
                 bail!("api server said no");
             }
@@ -226,6 +236,20 @@ mod tests {
         assert!(ok);
         assert_eq!(a.get("a"), 5);
         assert!(matches!(log.last(), Some(Event::Stale { found: 5, .. })));
+    }
+
+    #[tokio::test]
+    async fn after_a_stale_step_nothing_that_consumes_capacity_runs() {
+        let a = Fake::new(&[("sleep", 5), ("quota", 2), ("down", 3)]);
+        let v = Health {
+            calls: RefCell::new(0),
+            fail_from: 99,
+        };
+        let steps = [step("sleep", 1, 0), step("down", 3, 2), step("quota", 2, 3)];
+        let (log, ok) = run(&steps, &a, &v, NOW).await.unwrap();
+        assert!(ok);
+        assert_eq!((a.get("down"), a.get("quota")), (2, 2));
+        assert!(matches!(log.last(), Some(Event::Skipped { .. })));
     }
 
     #[tokio::test]

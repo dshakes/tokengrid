@@ -48,6 +48,9 @@ pub struct Advice {
     pub changes: Vec<Change>,
     /// Net GPUs the proposal frees (negative: it needs more).
     pub gpus_freed: i64,
+    /// Every GPU seen at the latest step, by type, held or not.
+    #[serde(default)]
+    pub gpus: BTreeMap<String, usize>,
 }
 
 /// ponytail: sizes each (model, GPU type) group on its own and assumes one GPU
@@ -119,10 +122,15 @@ pub fn advise(samples: &[Sample], curves: &[Curve], headroom: f64) -> Advice {
             capacity_tokens_per_sec: cap.flatten(),
         });
     }
+    let mut all: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+    for s in samples.iter().filter(|s| s.ts == latest) {
+        all.entry(s.gpu_type.clone()).or_default().insert(&s.gpu);
+    }
     Advice {
         headroom,
         changes,
         gpus_freed: freed,
+        gpus: all.into_iter().map(|(k, v)| (k, v.len())).collect(),
     }
 }
 

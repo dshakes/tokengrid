@@ -216,12 +216,39 @@ pub async fn fetch(base: &str, hours: f64, le: &str) -> Result<Queried> {
     })
 }
 
-/// Fleet-wide share of requests whose first token met `le` over the last
-/// `window_secs`. `None` when there were no requests to judge.
+/// Samples from one or more clusters. With several, or with a `name=URL`
+/// label, GPUs and pods are prefixed with the cluster name so they stay distinct.
+///
+/// # Errors
+/// As [`fetch`].
+pub async fn samples(urls: &[String], hours: f64, le: &str) -> Result<Vec<Sample>> {
+    let mut all = Vec::new();
+    for (i, spec) in urls.iter().enumerate() {
+        let (name, url) = match spec.split_once('=') {
+            Some((n, u)) if !n.contains("://") => (n.to_owned(), u),
+            _ if urls.len() > 1 => (format!("cluster-{}", i + 1), spec.as_str()),
+            _ => (String::new(), spec.as_str()),
+        };
+        let mut found = samples_from(&fetch(url, hours, le).await?);
+        if !name.is_empty() {
+            for s in &mut found {
+                s.gpu = format!("{name}/{}", s.gpu);
+                if !s.pod.is_empty() {
+                    s.pod = format!("{name}/{}", s.pod);
+                }
+            }
+        }
+        all.extend(found);
+    }
+    Ok(all)
+}
+
+/// Run one instant query and return the value of every series it yields.
+/// `PROM_TOKEN`, when set, is sent as a bearer token and never logged.
 ///
 /// # Errors
 /// On a bad URL, a network or HTTP failure, or a Prometheus error.
-pub async fn slo_share(base: &str, le: &str, window_secs: u64) -> Result<Option<f64>> {
+pub async fn instant(base: &str, query: &str) -> Result<Vec<f64>> {
     #[derive(Deserialize)]
     struct Instant {
         status: String,
@@ -236,21 +263,17 @@ pub async fn slo_share(base: &str, le: &str, window_secs: u64) -> Result<Option<
         value: (f64, String),
     }
     let url = reqwest::Url::parse(base)
-        .context("--prom is not a valid URL")?
+        .context("not a valid Prometheus URL")?
         .join("api/v1/query")?;
     if !matches!(url.scheme(), "http" | "https") {
-        bail!("--prom must be http or https");
+        bail!("the Prometheus URL must be http or https");
     }
-    let query = format!(
-        "sum(increase(vllm:time_to_first_token_seconds_bucket{{le=\"{le}\"}}[{window_secs}s])) \
-         / sum(increase(vllm:time_to_first_token_seconds_count[{window_secs}s]))"
-    );
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let mut req = client.get(url).query(&[("query", query.as_str())]);
+    let mut req = client.get(url).query(&[("query", query)]);
     if let Some(t) = std::env::var("PROM_TOKEN").ok().filter(|t| !t.is_empty()) {
         req = req.bearer_auth(t);
     }
@@ -261,9 +284,28 @@ pub async fn slo_share(base: &str, le: &str, window_secs: u64) -> Result<Option<
         bail!("prometheus query failed");
     }
     Ok(r.data
-        .and_then(|d| d.result.into_iter().next())
-        .and_then(|s| s.value.1.parse::<f64>().ok())
-        .filter(|v| v.is_finite()))
+        .map(|d| d.result)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|s| s.value.1.parse().ok())
+        .collect())
+}
+
+/// Fleet-wide share of requests whose first token met `le` over the last
+/// `window_secs`. `None` when there were no requests to judge.
+///
+/// # Errors
+/// As [`instant`].
+pub async fn slo_share(base: &str, le: &str, window_secs: u64) -> Result<Option<f64>> {
+    let query = format!(
+        "sum(increase(vllm:time_to_first_token_seconds_bucket{{le=\"{le}\"}}[{window_secs}s])) \
+         / sum(increase(vllm:time_to_first_token_seconds_count[{window_secs}s]))"
+    );
+    Ok(instant(base, &query)
+        .await?
+        .first()
+        .copied()
+        .filter(|v: &f64| v.is_finite()))
 }
 
 #[cfg(test)]

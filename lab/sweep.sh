@@ -1,6 +1,6 @@
 #!/bin/sh
 # Stage 1 measurement: step the request rate against ONE model server and record
-# latency at each step. Output feeds `observe curve`. Needs uv.
+# latency at each step. Output feeds `tokengrid curve`. Needs uv.
 #   lab/sweep.sh mid       # the L40S-backed simulator
 #   lab/sweep.sh tail-b    # an A100-backed simulator
 set -eu
@@ -29,4 +29,7 @@ CFG
 kubectl -n lab port-forward "svc/$SVC" 18082:8000 >/dev/null 2>&1 &
 PF=$!; trap 'kill $PF 2>/dev/null' EXIT
 sleep 3
+START=$(date +%s)
 uvx --from inference-perf==0.7.1 inference-perf --config_file "$OUT/config.yml"
+# Keep this test out of demand: pass it as --exclude-window "$(cat .cache/sweep/<svc>/window)".
+echo "$START:$(date +%s)" > "$OUT/window"

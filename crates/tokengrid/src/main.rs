@@ -2,8 +2,12 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use tokengrid::apply::Adapter as _;
 use tokengrid::apply::{Step, Verifier};
-use tokengrid::{Bucket, Report, Sample, advise, agent, analyse, apply, curve, demo, k8s, prom};
+use tokengrid::{
+    Bucket, Report, Sample, advise, agent, analyse, apply, buy, curve, demo, drop_windows, gateway,
+    journal, k8s, mcp, prom, replay,
+};
 
 /// Read-only audit of where reserved GPU-hours go and what they produce.
 #[derive(Parser)]
@@ -34,14 +38,42 @@ struct Cli {
     /// Hard ceiling on model turns for one agent run.
     #[arg(long, global = true, default_value_t = 8)]
     agent_max_turns: u32,
+    /// Ignore samples inside `START:END` (Unix seconds), for example a load test
+    /// that `lab/sweep.sh` recorded. Repeatable.
+    #[arg(long, global = true, value_parser = window)]
+    exclude_window: Vec<(i64, i64)>,
+    /// Replay the samples against this advice file and report where the proposal
+    /// would have run over capacity. Exits 4 when the proposal makes any group worse.
+    #[arg(long, global = true)]
+    replay: Option<PathBuf>,
+    /// Stage 5: reservation advice from a prices file,
+    /// `{"<gpu type>": {"reserved_hourly": 1.0, "on_demand_hourly": 2.5}}`.
+    #[arg(long, global = true)]
+    buy: Option<PathBuf>,
+    /// Capacity curves for `--buy`. Without them a GPU counts as needed whenever it did work.
+    #[arg(long, global = true)]
+    curves: Option<PathBuf>,
+    /// Append what was proposed and done to this hash-chained file.
+    #[arg(long, global = true)]
+    journal: Option<PathBuf>,
+}
+
+fn window(s: &str) -> Result<(i64, i64), String> {
+    let (a, b) = s.split_once(':').ok_or("expected START:END")?;
+    Ok((
+        a.parse().map_err(|_| "START is not a number")?,
+        b.parse().map_err(|_| "END is not a number")?,
+    ))
 }
 
 #[derive(Subcommand)]
 enum Source {
     /// Query a Prometheus that scrapes the NVIDIA DCGM exporter and vLLM. Set `PROM_TOKEN` for bearer auth.
     Prom {
-        #[arg(long)]
-        url: String,
+        /// Repeat for several clusters. `name=URL` labels a cluster; GPUs and pods
+        /// are then reported as `name/...`.
+        #[arg(long, required = true)]
+        url: Vec<String>,
         #[arg(long, default_value_t = 24.0)]
         hours: f64,
         /// First-token target in seconds; must be a vLLM histogram bucket bound.
@@ -85,6 +117,62 @@ enum Source {
         /// Apply the plan. Without this the run is a dry run.
         #[arg(long)]
         approve: bool,
+        /// Give GPUs the plan leaves free to batch work: `<clusterqueue>/<flavor>=<gpu type>`
+        /// sets that Kueue quota to the GPUs of that type not held by model servers. Repeatable.
+        #[arg(long)]
+        batch_quota: Vec<String>,
+    },
+    /// Stage 4: split one model's traffic across routes (own GPUs, providers) from a
+    /// routes file, cheapest first within limits. With `--gateway`, apply the weights
+    /// to a `LiteLLM` gateway; a dry run unless `--approve` is given.
+    Route {
+        /// JSON array of `{name, price_per_mtok, tokens_per_min_limit, error_rate}`.
+        routes: PathBuf,
+        /// Tokens per minute to place.
+        #[arg(long)]
+        demand_tpm: f64,
+        /// A route failing more often than this gets no traffic.
+        #[arg(long, default_value_t = 0.05)]
+        max_error_rate: f64,
+        /// `ConfigMap` and Deployment name of the gateway to change.
+        #[arg(long, requires = "namespace", requires = "prom")]
+        gateway: Option<String>,
+        #[arg(long)]
+        namespace: Option<String>,
+        #[arg(long)]
+        prom: Option<String>,
+        #[arg(long, default_value = "1.0")]
+        ttft: String,
+        #[arg(long, default_value_t = 0.95)]
+        min_share: f64,
+        #[arg(long, default_value_t = 120)]
+        settle: u64,
+        #[arg(long)]
+        approve: bool,
+    },
+    /// Check the audit journal's hash chain.
+    Journal { path: PathBuf },
+    /// Serve the fleet report and replica advice to any agent over the Model Context
+    /// Protocol, on standard input and output. Read-only.
+    Mcp {
+        /// As for `prom`: repeatable, `name=URL` for several clusters.
+        #[arg(long, required = true)]
+        url: Vec<String>,
+        #[arg(long, default_value = "1.0")]
+        ttft: String,
+        /// Capacity curves for replica advice.
+        #[arg(long)]
+        curves: Option<PathBuf>,
+    },
+    /// First run: check that everything Tokengrid needs is reachable and say what to do next.
+    Doctor {
+        #[arg(long)]
+        url: String,
+        #[arg(long, default_value = "1.0")]
+        ttft: String,
+        /// Also check access to Deployments in this namespace.
+        #[arg(long)]
+        namespace: Option<String>,
     },
 }
 
@@ -103,12 +191,53 @@ impl Verifier for PromHealth<'_> {
     }
 }
 
+/// Print the plan, or apply it when approved. Records both in the journal.
+#[allow(clippy::too_many_arguments)]
+async fn execute(
+    steps: Vec<Step>,
+    stale: &[String],
+    cluster: &k8s::Deployments,
+    namespace: &str,
+    health: &PromHealth<'_>,
+    settle: u64,
+    approve: bool,
+    journal: Option<&std::path::Path>,
+) -> Result<bool> {
+    let steps = apply::ordered(steps);
+    let (out, ok) = if approve {
+        let (log, ok) = apply::run(
+            &steps,
+            cluster,
+            health,
+            std::time::Duration::from_secs(settle),
+        )
+        .await?;
+        (
+            serde_json::json!({ "ok": ok, "namespace": namespace, "events": log, "stale": stale }),
+            ok,
+        )
+    } else {
+        (
+            serde_json::json!({ "dry_run": true, "namespace": namespace, "steps": steps, "stale": stale }),
+            true,
+        )
+    };
+    if let Some(path) = journal {
+        journal::append(path, &out)?;
+    }
+    println!("{}", serde_json::to_string_pretty(&out)?);
+    Ok(ok)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_apply(
     advice: &std::path::Path,
     namespace: &str,
     health: &PromHealth<'_>,
     settle: u64,
     approve: bool,
+    batch_quota: &[String],
+    journal: Option<&std::path::Path>,
 ) -> Result<bool> {
     let body = std::fs::read_to_string(advice)
         .with_context(|| format!("cannot read {}", advice.display()))?;
@@ -137,30 +266,175 @@ async fn run_apply(
             to: i32::try_from(to)?,
         });
     }
-    let steps = apply::ordered(steps);
-    if !approve {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &serde_json::json!({ "dry_run": true, "namespace": namespace, "steps": steps, "stale": stale })
-            )?
-        );
-        return Ok(true);
+    // GPUs of each type the plan leaves to model servers: the planned count where
+    // a step exists, otherwise what is held now.
+    for spec in batch_quota {
+        let (target, gpu_type) = spec
+            .split_once('=')
+            .context("--batch-quota expects <clusterqueue>/<flavor>=<gpu type>")?;
+        let total = *advice
+            .gpus
+            .get(gpu_type)
+            .with_context(|| format!("the advice file saw no {gpu_type} GPUs"))?;
+        let serving: usize = advice
+            .changes
+            .iter()
+            .filter(|c| c.gpu_type == gpu_type)
+            .map(|c| {
+                steps
+                    .iter()
+                    .find(|s| s.model == c.model)
+                    .map_or(c.current, |s| usize::try_from(s.to).unwrap_or(c.current))
+            })
+            .sum();
+        let target = format!("clusterqueue/{target}");
+        steps.push(Step {
+            from: cluster.get(&target).await?,
+            to: i32::try_from(total.saturating_sub(serving))?,
+            model: "batch".to_owned(),
+            target,
+        });
     }
-    let (log, ok) = apply::run(
-        &steps,
-        &cluster,
-        health,
-        std::time::Duration::from_secs(settle),
+    execute(
+        steps, &stale, &cluster, namespace, health, settle, approve, journal,
     )
-    .await?;
-    println!(
-        "{}",
-        serde_json::to_string_pretty(
-            &serde_json::json!({ "ok": ok, "events": log, "stale": stale })
-        )?
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_route(
+    routes: &std::path::Path,
+    demand_tpm: f64,
+    headroom: f64,
+    max_error_rate: f64,
+    gateway: Option<&str>,
+    namespace: Option<&str>,
+    health: Option<&PromHealth<'_>>,
+    settle: u64,
+    approve: bool,
+    journal: Option<&std::path::Path>,
+) -> Result<bool> {
+    let body = std::fs::read_to_string(routes)
+        .with_context(|| format!("cannot read {}", routes.display()))?;
+    let routes: Vec<gateway::Route> = serde_json::from_str(&body).context("not a routes file")?;
+    let split = gateway::split(demand_tpm, &routes, headroom, max_error_rate);
+    let (Some(gateway), Some(namespace), Some(health)) = (gateway, namespace, health) else {
+        println!("{}", serde_json::to_string_pretty(&split)?);
+        return Ok(true);
+    };
+    if split.shares.iter().all(|s| s.weight == 0) {
+        anyhow::bail!("no usable route: refusing to set every weight to zero");
+    }
+    let cluster = k8s::Deployments::new(namespace).await?;
+    let mut steps = Vec::new();
+    for share in &split.shares {
+        let target = format!("gateway/{gateway}/{}", share.name);
+        steps.push(Step {
+            from: cluster.get(&target).await?,
+            to: i32::try_from(share.weight)?,
+            model: share.name.clone(),
+            target,
+        });
+    }
+    execute(
+        steps,
+        &[],
+        &cluster,
+        namespace,
+        health,
+        settle,
+        approve,
+        journal,
+    )
+    .await
+}
+
+/// One line per check; returns whether every required check passed.
+async fn doctor(url: &str, ttft: &str, namespace: Option<&str>) -> bool {
+    let count = async |query: String| {
+        prom::instant(url, &query)
+            .await
+            .map(|v| v.first().copied().unwrap_or(0.0))
+    };
+    let mut ok = true;
+    let mut line = |required: bool, name: &str, result: Result<bool>, fix: &str| {
+        let (mark, detail) = match &result {
+            Ok(true) => ("ok  ", String::new()),
+            Ok(false) => (
+                if required { "FAIL" } else { "skip" },
+                format!("  -> {fix}"),
+            ),
+            Err(e) => (
+                if required { "FAIL" } else { "skip" },
+                format!("  -> {e:#}. {fix}"),
+            ),
+        };
+        ok &= !required || matches!(result, Ok(true));
+        println!("[{mark}] {name}{detail}");
+    };
+    line(
+        true,
+        "Prometheus answers",
+        count("vector(1)".into()).await.map(|v| v > 0.0),
+        "check --url, and set PROM_TOKEN if it needs a bearer token",
     );
-    Ok(ok)
+    line(
+        true,
+        "GPU metrics (NVIDIA DCGM exporter)",
+        count("count(DCGM_FI_DEV_GPU_UTIL)".into())
+            .await
+            .map(|v| v > 0.0),
+        "have Prometheus scrape the DCGM exporter",
+    );
+    line(
+        true,
+        "model server metrics (vLLM)",
+        count("count(vllm:num_requests_running)".into())
+            .await
+            .map(|v| v > 0.0),
+        "have Prometheus scrape each vLLM pod's /metrics",
+    );
+    line(
+        true,
+        &format!("first-token histogram has a {ttft}s bucket"),
+        count(format!(
+            "count(vllm:time_to_first_token_seconds_bucket{{le=\"{ttft}\"}})"
+        ))
+        .await
+        .map(|v| v > 0.0),
+        "pick a --ttft that is one of vLLM's histogram bounds, such as 0.5 or 1.0",
+    );
+    if let Some(ns) = namespace {
+        let reach = async {
+            let cluster = k8s::Deployments::new(ns).await?;
+            cluster.can_list().await?;
+            Ok(true)
+        };
+        line(
+            false,
+            &format!("can read Deployments in namespace {ns} (needed for apply)"),
+            reach.await,
+            "set KUBECONFIG to a context allowed to read and scale Deployments there",
+        );
+    }
+    let key = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]
+        .iter()
+        .any(|k| std::env::var(k).is_ok_and(|v| !v.is_empty()));
+    line(
+        false,
+        "Claude API credentials in the environment (needed for --agent)",
+        Ok(key),
+        "run `ant auth login` or set ANTHROPIC_API_KEY",
+    );
+    println!();
+    if ok {
+        println!(
+            "Ready. Next:\n  tokengrid prom --url {url} --hours 24          where the GPU-hours went\n  tokengrid curve <sweep dir> --model M --gpu-type T   measure capacity (see lab/sweep.sh)\n  tokengrid --advise <curves dir> prom --url {url}   proposed replica counts"
+        );
+    } else {
+        println!("Fix the FAIL lines, then run doctor again.");
+    }
+    ok
 }
 
 fn show(r: &Report) {
@@ -202,70 +476,153 @@ fn show(r: &Report) {
     }
 }
 
+fn read_json<T: serde::de::DeserializeOwned>(path: &std::path::Path, what: &str) -> Result<T> {
+    let body =
+        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    serde_json::from_str(&body).with_context(|| format!("{} is not {what}", path.display()))
+}
+
 #[tokio::main(flavor = "current_thread")]
+#[allow(clippy::too_many_lines)]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    if let Source::Curve {
-        dir,
-        model,
-        gpu_type,
-        ttft,
-    } = &cli.source
-    {
-        let c = curve::fit(model, gpu_type, *ttft, curve::read_dir(dir)?);
-        println!("{}", serde_json::to_string_pretty(&c)?);
-        return Ok(());
-    }
-    if let Source::Apply {
-        advice,
-        namespace,
-        prom,
-        ttft,
-        min_share,
-        settle,
-        approve,
-    } = &cli.source
-    {
-        let health = PromHealth {
-            url: prom,
-            le: ttft,
-            window: (*settle).max(60),
-            min_share: *min_share,
-        };
-        if !run_apply(advice, namespace, &health, *settle, *approve).await? {
-            std::process::exit(2);
-        }
-        return Ok(());
-    }
+    let journal = cli.journal.as_deref();
     let samples: Vec<Sample> = match &cli.source {
-        Source::Prom { url, hours, ttft } => {
-            prom::samples_from(&prom::fetch(url, *hours, ttft).await?)
+        Source::Curve {
+            dir,
+            model,
+            gpu_type,
+            ttft,
+        } => {
+            let c = curve::fit(model, gpu_type, *ttft, curve::read_dir(dir)?);
+            println!("{}", serde_json::to_string_pretty(&c)?);
+            return Ok(());
+        }
+        Source::Apply {
+            advice,
+            namespace,
+            prom,
+            ttft,
+            min_share,
+            settle,
+            approve,
+            batch_quota,
+        } => {
+            let health = PromHealth {
+                url: prom,
+                le: ttft,
+                window: (*settle).max(60),
+                min_share: *min_share,
+            };
+            if !run_apply(
+                advice,
+                namespace,
+                &health,
+                *settle,
+                *approve,
+                batch_quota,
+                journal,
+            )
+            .await?
+            {
+                std::process::exit(2);
+            }
+            return Ok(());
+        }
+        Source::Route {
+            routes,
+            demand_tpm,
+            max_error_rate,
+            gateway,
+            namespace,
+            prom,
+            ttft,
+            min_share,
+            settle,
+            approve,
+        } => {
+            let health = prom.as_deref().map(|url| PromHealth {
+                url,
+                le: ttft,
+                window: (*settle).max(60),
+                min_share: *min_share,
+            });
+            let ok = run_route(
+                routes,
+                *demand_tpm,
+                cli.headroom,
+                *max_error_rate,
+                gateway.as_deref(),
+                namespace.as_deref(),
+                health.as_ref(),
+                *settle,
+                *approve,
+                journal,
+            )
+            .await?;
+            if !ok {
+                std::process::exit(2);
+            }
+            return Ok(());
+        }
+        Source::Journal { path } => {
+            println!("{} entries, chain intact", journal::verify(path)?);
+            return Ok(());
+        }
+        Source::Doctor {
+            url,
+            ttft,
+            namespace,
+        } => {
+            if !doctor(url, ttft, namespace.as_deref()).await {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        Source::Prom { url, hours, ttft } => prom::samples(url, *hours, ttft).await?,
+        Source::Mcp { url, ttft, curves } => {
+            let server = mcp::Fleet {
+                urls: url.clone(),
+                ttft: ttft.clone(),
+                curves: curves.clone(),
+            };
+            return mcp::serve(server).await;
         }
         Source::Csv { path } => csv::Reader::from_path(path)
             .with_context(|| format!("cannot open {}", path.display()))?
             .deserialize()
             .collect::<Result<_, _>>()
             .context("bad CSV row")?,
-        Source::Curve { .. } | Source::Apply { .. } => unreachable!("handled above"),
         Source::Demo => {
             println!("SYNTHETIC fleet. Shows the report, not a result.\n");
             demo()
         }
     };
-    if let Some(dir) = &cli.advise {
-        let mut curves = Vec::new();
-        for entry in
-            std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))?
-        {
-            let path = entry?.path();
-            if path.extension().is_some_and(|e| e == "json") {
-                let body = std::fs::read_to_string(&path)?;
-                curves.push(
-                    serde_json::from_str(&body)
-                        .with_context(|| format!("{} is not a curve", path.display()))?,
-                );
-            }
+    let samples = drop_windows(samples, &cli.exclude_window);
+    if let Some(path) = &cli.replay {
+        let r = replay::replay(
+            &samples,
+            &read_json::<advise::Advice>(path, "an advice file")?,
+        );
+        println!("{}", serde_json::to_string_pretty(&r)?);
+        if r.regressions > 0 {
+            std::process::exit(4);
         }
+        return Ok(());
+    }
+    if let Some(path) = &cli.buy {
+        let curves = cli
+            .curves
+            .as_deref()
+            .map(curve::load_dir)
+            .transpose()?
+            .unwrap_or_default();
+        let b = buy::buy(&samples, &curves, &read_json(path, "a prices file")?);
+        println!("{}", serde_json::to_string_pretty(&b)?);
+        return Ok(());
+    }
+    if let Some(dir) = &cli.advise {
+        let curves = curve::load_dir(dir)?;
         if cli.agent {
             let client = anthropic::Client::from_env().context(
                 "no Claude API credentials: run `ant auth login` or set ANTHROPIC_API_KEY",
@@ -280,6 +637,9 @@ async fn main() -> Result<()> {
                 max_total_tokens: cli.agent_max_tokens,
             };
             let outcome = agent::run(&client, &evidence, limits).await?;
+            if let Some(path) = journal {
+                journal::append(path, &serde_json::json!({ "agent": &outcome }))?;
+            }
             println!("{}", serde_json::to_string_pretty(&outcome)?);
             if outcome.proposal.is_none() {
                 std::process::exit(3);

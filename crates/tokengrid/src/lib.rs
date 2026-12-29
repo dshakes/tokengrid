@@ -11,9 +11,14 @@
 pub mod advise;
 pub mod agent;
 pub mod apply;
+pub mod buy;
 pub mod curve;
+pub mod gateway;
+pub mod journal;
 pub mod k8s;
+pub mod mcp;
 pub mod prom;
+pub mod replay;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -89,6 +94,21 @@ pub struct Report {
     pub cold_models: Vec<(String, f64)>,
     /// Rows with traffic and no latency data; counted as within target.
     pub ttft_unknown_rows: usize,
+}
+
+/// Drop every sample inside any `(start, end)` window, Unix seconds inclusive.
+/// Used to keep load-test traffic out of the demand a plan is sized on.
+#[must_use]
+pub fn drop_windows(samples: Vec<Sample>, windows: &[(i64, i64)]) -> Vec<Sample> {
+    samples
+        .into_iter()
+        // A step covers the STEP_SECS before its timestamp.
+        .filter(|s| {
+            !windows
+                .iter()
+                .any(|(a, b)| s.ts > *a && s.ts - STEP_SECS < *b)
+        })
+        .collect()
 }
 
 /// Nearest-rank 95th percentile. Empty input gives 0.
@@ -220,6 +240,22 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-6
+    }
+
+    #[test]
+    fn drop_windows_removes_steps_that_overlap_a_load_test() {
+        let at = |ts| Sample {
+            ts,
+            gpu: "g".into(),
+            gpu_type: "t".into(),
+            pod: String::new(),
+            model: String::new(),
+            tokens: 0.0,
+            ttft_ok: None,
+        };
+        // A test from 1000 to 1100 touches the steps ending at 1200 (covers 900..1200) only.
+        let kept = drop_windows(vec![at(900), at(1200), at(1500)], &[(1000, 1100)]);
+        assert_eq!(kept.iter().map(|s| s.ts).collect::<Vec<_>>(), [900, 1500]);
     }
 
     #[test]

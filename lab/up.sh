@@ -1,6 +1,6 @@
 #!/bin/sh
 # Local lab: kind + simulated GPUs + llm-d router + GPU-free vLLM simulator
-# + Kueue + Prometheus. Uses its own kubeconfig; other contexts are not touched.
+# + Kueue + LiteLLM gateway + Prometheus. Uses its own kubeconfig; other contexts are not touched.
 #   lab/up.sh          create and deploy
 #   lab/up.sh down     delete the cluster
 # Every version is pinned here. Change one, then run lab/e2e.sh.
@@ -26,12 +26,15 @@ kubectl -n kueue-system wait deploy/kueue-controller-manager --for=condition=ava
 
 # "Available" comes a moment before the webhook answers, so retry.
 n=0
-until kubectl apply -f prometheus.yaml -f fleet.yaml -f kueue.yaml; do
+until kubectl apply -f prometheus.yaml -f fleet.yaml -f kueue.yaml -f gateway.yaml; do
   n=$((n + 1)); [ "$n" -lt 24 ] || { echo "Kueue webhook never answered" >&2; exit 1; }
   sleep 5
 done
+# The gateway's key is generated here and lives only in the cluster.
+kubectl -n lab get secret gateway-key >/dev/null 2>&1 ||
+  kubectl -n lab create secret generic gateway-key --from-literal=key="sk-$(openssl rand -hex 32)"
 helm upgrade -i hot oci://ghcr.io/llm-d/charts/llm-d-router-standalone --version "$ROUTER_CHART" -n lab -f router-values.yaml
-for d in prometheus hot hot-epp; do kubectl -n lab rollout status "deploy/$d" --timeout=5m; done
+for d in prometheus hot hot-epp provider-a provider-b gateway; do kubectl -n lab rollout status "deploy/$d" --timeout=5m; done
 for _ in 1 2 3; do kubectl create -f batch-job.yaml; done
 
 cat <<MSG

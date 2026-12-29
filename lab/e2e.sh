@@ -4,6 +4,7 @@
 # (label joins, missing series).
 #
 # Lab layout: 8 GPUs. 3 hot, 1 mid, 2 never-busy tail models, 2 for batch.
+# Plus a LiteLLM gateway in front of two stand-in providers (no GPUs).
 set -eu
 cd "$(dirname "$0")/.."
 export KUBECONFIG="$PWD/lab/.kubeconfig"
@@ -12,6 +13,8 @@ kubectl -n lab port-forward deploy/prometheus 19090:9090 >/dev/null 2>&1 &
 PF=$!; trap 'kill $PF 2>/dev/null' EXIT
 mkdir -p lab/.cache
 echo "collecting ${WAIT}s of data"; sleep "$WAIT"
+# Onboarding check: everything the tool needs must be reachable in the lab.
+cargo run -q --release -- doctor --url http://127.0.0.1:19090 --ttft 1.0 --namespace lab
 cargo run -q --release -- --json prom --url http://127.0.0.1:19090 --hours 1 --ttft 0.25 > lab/.cache/e2e.json
 python3 - <<'PY'
 import json
@@ -43,8 +46,37 @@ grep -q '"event": "rolled_back"' lab/.cache/apply-rollback.json
 
 # 2. Same plan again: tail-a's pod was replaced by the rollback, so that entry is
 #    stale and skipped; tail-b is idle and goes to zero.
+#    The A100 it frees goes to batch through the Kueue quota.
+J=lab/.cache/journal.jsonl; rm -f "$J"
 $BIN apply lab/.cache/advice.json --namespace lab --prom http://127.0.0.1:19090 \
-  --ttft 1.0 --settle 60 --approve > lab/.cache/apply.json
+  --ttft 1.0 --settle 60 --approve --journal "$J" \
+  --batch-quota batch/a100=NVIDIA-A100-SXM4-40GB > lab/.cache/apply.json
 grep -q '"lab/tail-a"' lab/.cache/apply.json   # reported as stale
 [ "$(replicas tail-a)" = 1 ] && [ "$(replicas tail-b)" = 0 ] || { echo "apply left unexpected replicas" >&2; exit 1; }
+quota() { kubectl get clusterqueue batch -o jsonpath="{.spec.resourceGroups[0].flavors[?(@.name=='$1')].resources[0].nominalQuota}"; }
+[ "$(quota a100)" = 1 ] || { echo "freed A100 was not handed to batch: quota $(quota a100)" >&2; exit 1; }
 echo "apply e2e ok"
+
+# Replay must run against live data and give a verdict (exit 4 means it found a regression).
+$BIN --advise lab/.cache/no-curves prom --url http://127.0.0.1:19090 --hours 0.25 > lab/.cache/advice-now.json
+$BIN --replay lab/.cache/advice-now.json prom --url http://127.0.0.1:19090 --hours 0.25 > lab/.cache/replay.json || [ $? = 4 ]
+grep -q '"regressions"' lab/.cache/replay.json
+
+# Stage 4: provider-a is cheaper, so the gateway must send it everything.
+prov() { curl -s http://127.0.0.1:19090/api/v1/query --data-urlencode \
+  "query=sum(increase(vllm:request_success_total{pod=~\"provider-$1.*\"}[1m]))" |
+  python3 -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(round(float(r[0]["value"][1])) if r else 0)'; }
+[ "$(prov a)" -gt 0 ] && [ "$(prov b)" -gt 0 ] || { echo "gateway is not splitting traffic before the change" >&2; exit 1; }
+$BIN route lab/routes.json --demand-tpm 2400 --gateway gateway --namespace lab \
+  --prom http://127.0.0.1:19090 --settle 75 --approve --journal "$J" > lab/.cache/route.json
+sleep 75
+[ "$(prov a)" -gt 0 ] && [ "$(prov b)" = 0 ] || { echo "route not applied: a=$(prov a) b=$(prov b)" >&2; exit 1; }
+$BIN journal "$J" | grep -q '^2 entries, chain intact'
+echo "gateway e2e ok"
+
+# Agents: the MCP server must list its two read-only tools.
+(printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 5) |
+  $BIN mcp --url http://127.0.0.1:19090 > lab/.cache/mcp.jsonl
+grep -q '"fleet_report"' lab/.cache/mcp.jsonl && grep -q '"replica_advice"' lab/.cache/mcp.jsonl
+echo "mcp e2e ok"

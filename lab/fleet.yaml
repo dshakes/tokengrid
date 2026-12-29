@@ -136,14 +136,17 @@ spec:
       containers:
         - name: loadgen
           image: curlimages/curl:8.11.1
+          env: [{ name: GATEWAY_KEY, valueFrom: { secretKeyRef: { name: gateway-key, key: key } } }]
           command: ["/bin/sh", "-c"]
           args:
             - |
-              # hot: 6 steady clients through the llm-d router (replay.sh adds the public trace). mid: 1 slow client. tail-a: one burst every 20 minutes, the first after 20 minutes. tail-b: nothing.
+              # hot: 6 steady clients through the llm-d router (replay.sh adds the public trace). mid: 1 slow client. tail-a: one burst every 20 minutes, the first after 20 minutes. tail-b: nothing. chat: 1 client through the LiteLLM gateway to two stand-in providers.
               req() { curl -s -o /dev/null -m 60 http://$1.lab.svc:8000/v1/chat/completions -H 'content-type: application/json' \
                 -d "{\"model\":\"lab/$1\",\"max_tokens\":$2,\"messages\":[{\"role\":\"user\",\"content\":\"hello from the lab\"}]}"; }
               for i in 1 2 3 4 5 6; do (while true; do curl -s -o /dev/null -m 60 http://hot-epp.lab.svc:8081/v1/completions -H 'content-type: application/json' \
                 -d '{"model":"lab/hot","max_tokens":120,"prompt":"hello from the lab"}'; done) & done
               (while true; do req mid 60; sleep 4; done) &
+              (while true; do curl -s -o /dev/null -m 60 http://gateway.lab.svc:4000/v1/chat/completions -H 'content-type: application/json' -H "authorization: Bearer $GATEWAY_KEY" \
+                -d '{"model":"chat","max_tokens":40,"messages":[{"role":"user","content":"hello through the gateway"}]}'; sleep 1; done) &
               (while true; do sleep 1200; for j in 1 2 3 4 5; do req tail-a 40; done; done) &
               wait

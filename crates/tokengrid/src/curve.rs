@@ -170,6 +170,25 @@ pub fn fit(model: &str, gpu_type: &str, ttft_target: f64, mut points: Vec<Point>
     }
 }
 
+/// Every curve (`*.json`, as written by `tokengrid curve`) in a directory.
+///
+/// # Errors
+/// When the directory or a file cannot be read, or a file is not a curve.
+pub fn load_dir(dir: &Path) -> Result<Vec<Curve>> {
+    let mut curves = Vec::new();
+    for entry in std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "json") {
+            let body = std::fs::read_to_string(&path)?;
+            curves.push(
+                serde_json::from_str(&body)
+                    .with_context(|| format!("{} is not a curve", path.display()))?,
+            );
+        }
+    }
+    Ok(curves)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

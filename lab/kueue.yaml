@@ -1,10 +1,17 @@
-# Kueue owns the GPUs the model servers do not hold: two L40S in this lab.
-# Batch work queues here; a planner would later move this quota up and down.
+# Kueue owns the GPUs the model servers do not hold: two L40S in this lab, and
+# no A100 until a plan frees one. `tokengrid apply --batch-quota` moves these
+# quotas as model servers scale.
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: ResourceFlavor
 metadata: { name: l40s }
 spec:
   nodeLabels: { run.ai/simulated-gpu-node-pool: l40s }
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata: { name: a100 }
+spec:
+  nodeLabels: { run.ai/simulated-gpu-node-pool: a100 }
 ---
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: ClusterQueue
@@ -16,6 +23,8 @@ spec:
       flavors:
         - name: l40s
           resources: [{ name: nvidia.com/gpu, nominalQuota: 2 }]
+        - name: a100
+          resources: [{ name: nvidia.com/gpu, nominalQuota: 0 }]
 ---
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: LocalQueue

@@ -164,6 +164,10 @@ one binary with none of them.
 
 - Dynamo and llm-d roadmaps reach into fleet planning. Adapter-first is the hedge.
 - Adapters are a maintenance load; each upstream release can break one.
+- Provider routes are verified in the lab against the stand-in providers' own metrics. Real providers expose none, and LiteLLM's Prometheus metrics are enterprise-only, so a usage and error reader for the gateway is still needed.
+- A gateway weight change restarts LiteLLM, because it reads its configuration at startup.
+- Buying advice uses observed history only. There is no forecast yet.
+- Replay uses a flat capacity ceiling per GPU with no queueing; llm-d's simulator is the intended replacement.
 - The stage 0 Prometheus path is untested against a live cluster; label names vary.
 - "Agents choose what to measure next" has not been checked against prior art.
 - Measurement traffic is indistinguishable from demand in engine metrics. Stage 1 must
