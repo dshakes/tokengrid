@@ -40,7 +40,7 @@ in one place and decides across it. Tokengrid is that layer and replaces none of
 | 0 Observe | Where reserved GPU-hours go: unallocated, cold model, spare, light, working | Built, tested end to end in the lab |
 | 1 Measure | Capacity curve per model and GPU type from a stepped load test | Built, checked against the simulator's known limits |
 | 2 Advise | Proposed replica counts per model and GPU type, from observed peak and measured capacity | First cut built: sizes each group on its own. Replay and cross-GPU moves not built |
-| 3 Act on GPUs | Applies plans through llm-d, Kueue, sleep and wake, with canary and rollback | Designed |
+| 3 Act on GPUs | Applies an approved plan one change at a time: verify, roll back on a miss, skip stale entries | First adapter built (Deployment replicas), tested end to end in the lab. llm-d weights, Kueue quotas and sleep/wake adapters not built |
 | 4 Providers | Quotas, overflow and failover through gateways | Designed |
 | 5 Global | Multi-region, buying advice, agents, self-service onboarding | Designed |
 
@@ -57,6 +57,8 @@ lab/e2e.sh                # stage 0: assert the observer sees the lab's known la
 lab/sweep.sh mid          # stage 1: step the load on one model server
 cargo run -- curve lab/.cache/sweep/mid --model lab/mid --gpu-type NVIDIA-L40S --ttft 1.0
 cargo run -- --advise lab/.cache/curves prom --url http://127.0.0.1:19090 --hours 3   # stage 2: proposed changes
+cargo run -- apply advice.json --namespace lab --prom http://127.0.0.1:19090            # stage 3: dry run
+cargo run -- apply advice.json --namespace lab --prom http://127.0.0.1:19090 --approve  # apply, verify, roll back on a miss
 lab/up.sh down
 ```
 
@@ -87,6 +89,9 @@ flowchart LR
 
 | Stage 2 on the lab after the trace replay | `hot`: 3 → 4 GPUs (trace peak 1,334 tokens/s against 487 per GPU, 20% headroom); idle model left alone because it has no curve |
 
+| Stage 3 with an impossible latency target | Change applied, verification failed, replicas restored, later changes not attempted |
+| Stage 3 with the real target | Idle model scaled to zero and verified; an entry whose pods had changed was skipped as stale |
+
 Known gap the lab exposed: load-test traffic is counted as demand. Sweeps must
 run on replicas taken out of the serving pool, or their window excluded.
 
@@ -102,13 +107,13 @@ cargo run -- prom --url http://prometheus:9090 --hours 168 --ttft 1.0
 ```
 
 It expects the NVIDIA DCGM exporter and vLLM metrics. Label names vary between
-installs; the joins are in [crates/observe/src/prom.rs](crates/observe/src/prom.rs).
+installs; the joins are in [crates/tokengrid/src/prom.rs](crates/tokengrid/src/prom.rs).
 
 ## Repository
 
 | Path | Holds |
 |---|---|
-| [crates/observe](crates/observe) | Stage 0 observer and stage 1 curve fitter (Rust) |
+| [crates/tokengrid](crates/tokengrid) | Stage 0 observer and stage 1 curve fitter (Rust) |
 | [lab/](lab/) | Local cluster, trace replay, load sweep, end-to-end check |
 | [docs/DESIGN.md](docs/DESIGN.md) | Rules, adapters, stack, stages and gates |
 | [docs/brief/index.html](docs/brief/index.html) | The design in diagrams |
@@ -123,7 +128,7 @@ cargo deny check
 ```
 
 Rust 2024, `unsafe` forbidden, no `unwrap` outside tests. CI runs the above plus
-the lab end-to-end check.
+the lab end-to-end check, which covers stages 0, 2 and 3 on a real llm-d stack.
 
 ## Built on
 

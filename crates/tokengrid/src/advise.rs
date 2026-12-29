@@ -6,12 +6,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::curve::Curve;
 use crate::{STEP_SECS, Sample};
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     /// No demand in the window: candidate for sleep.
@@ -25,13 +25,15 @@ pub enum Action {
     CannotMeetTarget,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Change {
     pub model: String,
     pub gpu_type: String,
     pub action: Action,
     /// GPUs held at the latest observed step.
     pub current: usize,
+    /// Pods holding those GPUs; stage 3 resolves the workload from these.
+    pub pods: Vec<String>,
     /// GPUs needed for peak demand plus headroom. `None` when not computable.
     pub proposed: Option<usize>,
     /// Peak output tokens per second over any five-minute step.
@@ -40,7 +42,7 @@ pub struct Change {
     pub capacity_tokens_per_sec: Option<f64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Advice {
     pub headroom: f64,
     pub changes: Vec<Change>,
@@ -55,12 +57,14 @@ pub fn advise(samples: &[Sample], curves: &[Curve], headroom: f64) -> Advice {
     let latest = samples.iter().map(|s| s.ts).max().unwrap_or(0);
     let mut tokens: BTreeMap<(&str, &str), HashMap<i64, f64>> = BTreeMap::new();
     let mut gpus_now: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
+    let mut pods_now: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
     for s in samples.iter().filter(|s| !s.model.is_empty()) {
         let key = (s.model.as_str(), s.gpu_type.as_str());
         *tokens.entry(key).or_default().entry(s.ts).or_default() += s.tokens;
         let held = gpus_now.entry(key).or_default();
         if s.ts == latest {
             held.insert(s.gpu.as_str());
+            pods_now.entry(key).or_default().insert(s.pod.as_str());
         }
     }
     let capacity: HashMap<(&str, &str), Option<f64>> = curves
@@ -104,6 +108,12 @@ pub fn advise(samples: &[Sample], curves: &[Curve], headroom: f64) -> Advice {
             gpu_type: key.1.to_owned(),
             action,
             current,
+            pods: pods_now
+                .get(key)
+                .into_iter()
+                .flatten()
+                .map(|p| (*p).to_owned())
+                .collect(),
             proposed,
             peak_tokens_per_sec: peak,
             capacity_tokens_per_sec: cap.flatten(),

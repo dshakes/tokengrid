@@ -177,7 +177,7 @@ pub async fn fetch(base: &str, hours: f64, le: &str) -> Result<Queried> {
         bail!("--url must be http or https");
     }
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
+        .timeout(Duration::from_mins(1))
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
@@ -214,6 +214,56 @@ pub async fn fetch(base: &str, hours: f64, le: &str) -> Result<Queried> {
         ttft_ok,
         ttft_all,
     })
+}
+
+/// Fleet-wide share of requests whose first token met `le` over the last
+/// `window_secs`. `None` when there were no requests to judge.
+///
+/// # Errors
+/// On a bad URL, a network or HTTP failure, or a Prometheus error.
+pub async fn slo_share(base: &str, le: &str, window_secs: u64) -> Result<Option<f64>> {
+    #[derive(Deserialize)]
+    struct Instant {
+        status: String,
+        data: Option<InstantData>,
+    }
+    #[derive(Deserialize)]
+    struct InstantData {
+        result: Vec<InstantSeries>,
+    }
+    #[derive(Deserialize)]
+    struct InstantSeries {
+        value: (f64, String),
+    }
+    let url = reqwest::Url::parse(base)
+        .context("--prom is not a valid URL")?
+        .join("api/v1/query")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("--prom must be http or https");
+    }
+    let query = format!(
+        "sum(increase(vllm:time_to_first_token_seconds_bucket{{le=\"{le}\"}}[{window_secs}s])) \
+         / sum(increase(vllm:time_to_first_token_seconds_count[{window_secs}s]))"
+    );
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let mut req = client.get(url).query(&[("query", query.as_str())]);
+    if let Some(t) = std::env::var("PROM_TOKEN").ok().filter(|t| !t.is_empty()) {
+        req = req.bearer_auth(t);
+    }
+    let body = req.send().await?.error_for_status()?.text().await?;
+    let r: Instant =
+        serde_json::from_str(&body).context("prometheus response is not valid JSON")?;
+    if r.status != "success" {
+        bail!("prometheus query failed");
+    }
+    Ok(r.data
+        .and_then(|d| d.result.into_iter().next())
+        .and_then(|s| s.value.1.parse::<f64>().ok())
+        .filter(|v| v.is_finite()))
 }
 
 #[cfg(test)]

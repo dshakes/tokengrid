@@ -1,0 +1,254 @@
+//! Stage 3: apply an approved plan, one change at a time.
+//!
+//! Each step is its own canary: apply, wait, verify the fleet still meets its
+//! latency target, and roll back and stop on the first failure. A step whose
+//! starting point no longer matches the cluster is skipped, never forced.
+//! Changes that free GPUs run before changes that need them, because a
+//! reserved node has no spare GPU.
+
+use std::time::Duration;
+
+use anyhow::Result;
+use serde::Serialize;
+
+/// One replica-count change on one workload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Step {
+    pub target: String,
+    pub model: String,
+    pub from: i32,
+    pub to: i32,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    Proposed {
+        step: Step,
+    },
+    /// The cluster no longer matches the plan; nothing was changed.
+    Stale {
+        step: Step,
+        found: i32,
+    },
+    Applied {
+        step: Step,
+    },
+    Verified {
+        step: Step,
+    },
+    RolledBack {
+        step: Step,
+        reason: String,
+    },
+}
+
+/// Something that can change replica counts: a Deployment today; Kueue quotas,
+/// llm-d pools or Dynamo budgets implement the same two calls.
+pub trait Adapter {
+    fn replicas(&self, target: &str) -> impl Future<Output = Result<i32>>;
+    fn set_replicas(&self, target: &str, n: i32) -> impl Future<Output = Result<()>>;
+}
+
+/// Says whether the fleet is still meeting its target.
+pub trait Verifier {
+    fn healthy(&self) -> impl Future<Output = Result<bool>>;
+}
+
+/// Order steps so GPUs are freed before they are needed.
+#[must_use]
+pub fn ordered(mut steps: Vec<Step>) -> Vec<Step> {
+    steps.retain(|s| s.from != s.to);
+    steps.sort_by_key(|s| s.to - s.from);
+    steps
+}
+
+/// Apply `steps` in order. Returns the event log and whether every step held.
+///
+/// # Errors
+/// Only when a rollback itself fails: the cluster may then be off-plan and a
+/// person must look. Every other failure is rolled back and reported as an event.
+pub async fn run<A: Adapter, V: Verifier>(
+    steps: &[Step],
+    adapter: &A,
+    verifier: &V,
+    settle: Duration,
+) -> Result<(Vec<Event>, bool)> {
+    let mut log = Vec::new();
+    for step in steps {
+        log.push(Event::Proposed { step: step.clone() });
+        let found = match adapter.replicas(&step.target).await {
+            Ok(n) => n,
+            Err(e) => {
+                log.push(Event::RolledBack {
+                    step: step.clone(),
+                    reason: format!("could not read current state: {e:#}"),
+                });
+                return Ok((log, false));
+            }
+        };
+        if found != step.from {
+            log.push(Event::Stale {
+                step: step.clone(),
+                found,
+            });
+            continue;
+        }
+        let outcome = async {
+            adapter.set_replicas(&step.target, step.to).await?;
+            log.push(Event::Applied { step: step.clone() });
+            tokio::time::sleep(settle).await;
+            verifier.healthy().await
+        }
+        .await;
+        let reason = match outcome {
+            Ok(true) => {
+                log.push(Event::Verified { step: step.clone() });
+                continue;
+            }
+            Ok(false) => "latency target missed after the change".to_owned(),
+            Err(e) => format!("{e:#}"),
+        };
+        adapter.set_replicas(&step.target, step.from).await?;
+        log.push(Event::RolledBack {
+            step: step.clone(),
+            reason,
+        });
+        return Ok((log, false));
+    }
+    Ok((log, true))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use anyhow::bail;
+
+    use super::*;
+
+    struct Fake {
+        state: RefCell<HashMap<String, i32>>,
+        fail_set: bool,
+    }
+    impl Fake {
+        fn new(pairs: &[(&str, i32)]) -> Self {
+            Self {
+                state: RefCell::new(pairs.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect()),
+                fail_set: false,
+            }
+        }
+        fn get(&self, t: &str) -> i32 {
+            self.state.borrow()[t]
+        }
+    }
+    impl Adapter for Fake {
+        async fn replicas(&self, target: &str) -> Result<i32> {
+            Ok(self.get(target))
+        }
+        async fn set_replicas(&self, target: &str, n: i32) -> Result<()> {
+            if self.fail_set {
+                bail!("api server said no");
+            }
+            self.state.borrow_mut().insert(target.to_owned(), n);
+            Ok(())
+        }
+    }
+    /// Healthy until `after` checks have been made.
+    struct Health {
+        calls: RefCell<u32>,
+        fail_from: u32,
+    }
+    impl Verifier for Health {
+        async fn healthy(&self) -> Result<bool> {
+            *self.calls.borrow_mut() += 1;
+            Ok(*self.calls.borrow() < self.fail_from)
+        }
+    }
+    fn step(target: &str, from: i32, to: i32) -> Step {
+        Step {
+            target: target.to_owned(),
+            model: target.to_owned(),
+            from,
+            to,
+        }
+    }
+    const NOW: Duration = Duration::ZERO;
+
+    #[tokio::test]
+    async fn applies_and_verifies_each_step() {
+        let a = Fake::new(&[("tail", 1), ("hot", 3)]);
+        let v = Health {
+            calls: RefCell::new(0),
+            fail_from: 99,
+        };
+        let (log, ok) = run(&[step("tail", 1, 0), step("hot", 3, 4)], &a, &v, NOW)
+            .await
+            .unwrap();
+        assert!(ok);
+        assert_eq!((a.get("tail"), a.get("hot")), (0, 4));
+        assert_eq!(
+            log.iter()
+                .filter(|e| matches!(e, Event::Verified { .. }))
+                .count(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn rolls_back_and_stops_at_the_first_unhealthy_step() {
+        let a = Fake::new(&[("a", 2), ("b", 2)]);
+        let v = Health {
+            calls: RefCell::new(0),
+            fail_from: 1,
+        };
+        let (log, ok) = run(&[step("a", 2, 1), step("b", 2, 1)], &a, &v, NOW)
+            .await
+            .unwrap();
+        assert!(!ok);
+        assert_eq!(
+            (a.get("a"), a.get("b")),
+            (2, 2),
+            "first restored, second never touched"
+        );
+        assert!(matches!(log.last(), Some(Event::RolledBack { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_stale_step_is_skipped_not_forced() {
+        let a = Fake::new(&[("a", 5)]);
+        let v = Health {
+            calls: RefCell::new(0),
+            fail_from: 99,
+        };
+        let (log, ok) = run(&[step("a", 2, 1)], &a, &v, NOW).await.unwrap();
+        assert!(ok);
+        assert_eq!(a.get("a"), 5);
+        assert!(matches!(log.last(), Some(Event::Stale { found: 5, .. })));
+    }
+
+    #[tokio::test]
+    async fn a_failed_rollback_is_an_error_not_a_quiet_event() {
+        let mut a = Fake::new(&[("a", 2)]);
+        a.fail_set = true;
+        let v = Health {
+            calls: RefCell::new(0),
+            fail_from: 99,
+        };
+        assert!(run(&[step("a", 2, 1)], &a, &v, NOW).await.is_err());
+    }
+
+    #[test]
+    fn frees_gpus_before_using_them_and_drops_no_ops() {
+        let o = ordered(vec![
+            step("up", 3, 4),
+            step("same", 2, 2),
+            step("sleep", 1, 0),
+        ]);
+        assert_eq!(
+            o.iter().map(|s| s.target.as_str()).collect::<Vec<_>>(),
+            ["sleep", "up"]
+        );
+    }
+}

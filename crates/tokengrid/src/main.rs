@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use observe::{Bucket, Report, Sample, advise, analyse, curve, demo, prom};
+use tokengrid::apply::{Step, Verifier};
+use tokengrid::{Bucket, Report, Sample, advise, analyse, apply, curve, demo, k8s, prom};
 
 /// Read-only audit of where reserved GPU-hours go and what they produce.
 #[derive(Parser)]
@@ -52,6 +53,104 @@ enum Source {
         #[arg(long, default_value_t = 1.0)]
         ttft: f64,
     },
+    /// Stage 3: apply advice (JSON from `--advise`) to Deployments in one namespace.
+    /// Prints the plan and changes nothing unless `--approve` is given.
+    Apply {
+        advice: PathBuf,
+        /// The only namespace this run may touch.
+        #[arg(long)]
+        namespace: String,
+        /// Prometheus used to verify the fleet after each change.
+        #[arg(long)]
+        prom: String,
+        /// First-token target in seconds; must be a vLLM histogram bucket bound.
+        #[arg(long, default_value = "1.0")]
+        ttft: String,
+        /// Share of requests that must meet the target after each change.
+        #[arg(long, default_value_t = 0.95)]
+        min_share: f64,
+        /// Seconds to wait after each change before verifying.
+        #[arg(long, default_value_t = 120)]
+        settle: u64,
+        /// Apply the plan. Without this the run is a dry run.
+        #[arg(long)]
+        approve: bool,
+    },
+}
+
+struct PromHealth<'a> {
+    url: &'a str,
+    le: &'a str,
+    window: u64,
+    min_share: f64,
+}
+impl Verifier for PromHealth<'_> {
+    async fn healthy(&self) -> Result<bool> {
+        // No requests in the window means nothing was harmed.
+        Ok(prom::slo_share(self.url, self.le, self.window)
+            .await?
+            .is_none_or(|s| s >= self.min_share))
+    }
+}
+
+async fn run_apply(
+    advice: &std::path::Path,
+    namespace: &str,
+    health: &PromHealth<'_>,
+    settle: u64,
+    approve: bool,
+) -> Result<bool> {
+    let body = std::fs::read_to_string(advice)
+        .with_context(|| format!("cannot read {}", advice.display()))?;
+    let advice: advise::Advice = serde_json::from_str(&body).context("not an advice file")?;
+    let cluster = k8s::Deployments::new(namespace).await?;
+    let mut steps = Vec::new();
+    let mut stale = Vec::new();
+    for c in &advice.changes {
+        let Some(to) = c.proposed else { continue };
+        let mut target = None;
+        for pod in &c.pods {
+            target = cluster.owner_of(pod).await?;
+            if target.is_some() {
+                break;
+            }
+        }
+        // Every pod the plan named is gone: the plan is stale for this model.
+        let Some(target) = target else {
+            stale.push(c.model.clone());
+            continue;
+        };
+        steps.push(Step {
+            target,
+            model: c.model.clone(),
+            from: i32::try_from(c.current)?,
+            to: i32::try_from(to)?,
+        });
+    }
+    let steps = apply::ordered(steps);
+    if !approve {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(
+                &serde_json::json!({ "dry_run": true, "namespace": namespace, "steps": steps, "stale": stale })
+            )?
+        );
+        return Ok(true);
+    }
+    let (log, ok) = apply::run(
+        &steps,
+        &cluster,
+        health,
+        std::time::Duration::from_secs(settle),
+    )
+    .await?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(
+            &serde_json::json!({ "ok": ok, "events": log, "stale": stale })
+        )?
+    );
+    Ok(ok)
 }
 
 fn show(r: &Report) {
@@ -107,6 +206,27 @@ async fn main() -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&c)?);
         return Ok(());
     }
+    if let Source::Apply {
+        advice,
+        namespace,
+        prom,
+        ttft,
+        min_share,
+        settle,
+        approve,
+    } = &cli.source
+    {
+        let health = PromHealth {
+            url: prom,
+            le: ttft,
+            window: (*settle).max(60),
+            min_share: *min_share,
+        };
+        if !run_apply(advice, namespace, &health, *settle, *approve).await? {
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
     let samples: Vec<Sample> = match &cli.source {
         Source::Prom { url, hours, ttft } => {
             prom::samples_from(&prom::fetch(url, *hours, ttft).await?)
@@ -116,7 +236,7 @@ async fn main() -> Result<()> {
             .deserialize()
             .collect::<Result<_, _>>()
             .context("bad CSV row")?,
-        Source::Curve { .. } => unreachable!("handled above"),
+        Source::Curve { .. } | Source::Apply { .. } => unreachable!("handled above"),
         Source::Demo => {
             println!("SYNTHETIC fleet. Shows the report, not a result.\n");
             demo()
