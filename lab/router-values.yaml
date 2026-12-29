@@ -1,0 +1,14 @@
+# llm-d router, standalone mode (no Gateway), in front of the "hot" pool.
+# Resource requests are cut down from llm-d's defaults to fit a laptop.
+router:
+  modelServers:
+    protocol: http
+    matchLabels: { app: hot }
+  inferencePool:
+    failureMode: FailOpen
+  epp:
+    replicas: 1
+    resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { memory: 1Gi } }
+  proxy:
+    resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { memory: 1Gi } }
+    args: ["--service-node", "envoy-sidecar", "--log-level", "warn", "--concurrency", "2", "-c", "/etc/envoy/envoy.yaml"]

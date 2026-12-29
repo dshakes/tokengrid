@@ -1,0 +1,129 @@
+# Tokengrid
+
+A decision plane for LLM inference. It keeps one measured model of capacity,
+quality and cost, decides what runs where across reserved GPUs and providers,
+and drives llm-d, Kueue, Dynamo and gateways to carry it out.
+
+**Requests never pass through it.** If Tokengrid stops, the last plan keeps running.
+
+> Status: pre-alpha. Stages 0 and 1 run against a simulated cluster.
+> Nothing here has run on real GPUs yet.
+
+```mermaid
+flowchart TB
+  subgraph TG[Tokengrid: the decision plane]
+    direction LR
+    O[Operate<br/>agents] --> D[Decide<br/>planner, quality gate, forecast]
+    T[(Truth<br/>capacity curves, evals, prices)] --> D
+    D --> A[Act<br/>adapters]
+  end
+  A -->|plans| X
+  X -->|evidence| T
+  subgraph X[Existing systems, kept as they are]
+    direction LR
+    G[Gateways] --- L[llm-d · Dynamo] --- K[Kueue · sleep/wake] --- P[Providers]
+  end
+  R[apps → gateway → llm-d router → model servers]:::path
+  classDef path stroke-dasharray: 5 5
+```
+
+## Why
+
+Open source already has the mechanisms: gateways route across providers, llm-d
+and Dynamo serve on GPUs, Kueue queues batch work. No project measures all of it
+in one place and decides across it. Tokengrid is that layer and replaces none of them.
+
+## Stages
+
+| Stage | Delivers | State |
+|---|---|---|
+| 0 Observe | Where reserved GPU-hours go: unallocated, cold model, spare, light, working | Built, tested end to end in the lab |
+| 1 Measure | Capacity curve per model and GPU type from a stepped load test | Built, checked against the simulator's known limits |
+| 2 Advise | A plan as a diff, replayed against recorded traffic | Designed |
+| 3 Act on GPUs | Applies plans through llm-d, Kueue, sleep and wake, with canary and rollback | Designed |
+| 4 Providers | Quotas, overflow and failover through gateways | Designed |
+| 5 Global | Multi-region, buying advice, agents, self-service onboarding | Designed |
+
+Each stage ships only if the one before shows a measured gain. See [docs/DESIGN.md](docs/DESIGN.md).
+
+## Try it (no GPUs needed)
+
+Needs Docker, kind, kubectl, helm, a Rust toolchain and `uv`.
+
+```sh
+lab/up.sh                 # kind + simulated A100/L40S GPUs + llm-d router + vLLM simulator + Kueue + Prometheus
+lab/replay.sh             # replay the public Azure LLM trace through the llm-d router (1 hour)
+lab/e2e.sh                # stage 0: assert the observer sees the lab's known layout
+lab/sweep.sh mid          # stage 1: step the load on one model server
+cargo run -- curve lab/.cache/sweep/mid --model lab/mid --gpu-type NVIDIA-L40S --ttft 1.0
+lab/up.sh down
+```
+
+```mermaid
+flowchart LR
+  TR[Azure public trace] --> IP[inference-perf] --> RT[llm-d router]
+  RT --> H[hot ×3 · A100]
+  subgraph Lab[kind cluster, simulated GPUs]
+    RT
+    H
+    M[mid, tail-a · L40S]
+    B[tail-b · A100]
+    Q[Kueue · 2 L40S for batch]
+    PR[(Prometheus)]
+  end
+  PR --> OB[tokengrid observe] --> E2E[lab/e2e.sh]
+  IP -. stepped rate .-> M
+  M -. stage reports .-> CV[tokengrid curve]
+```
+
+### What the lab has shown
+
+| Check | Result |
+|---|---|
+| Stage 0 against a lab built as 25% cold, 25% unallocated, 50% serving | Reported 26 / 29 / 41, and named both idle models |
+| Azure trace through the llm-d router | 19,366 of 19,366 requests succeeded, spread evenly over three replicas |
+| Stage 1 on a simulator configured to saturate near 296 tokens/s (L40S) and 606 (A100) | Measured 293 and 580; capacity at a 1 s first-token target: 2.2 and 4.4 requests/s |
+
+The lab checks plumbing, labels, integration and method. Its latencies are
+configured, not measured, so it says nothing about real GPU performance.
+
+## Against a real cluster
+
+Stage 0 is read-only: four Prometheus range queries.
+
+```sh
+cargo run -- prom --url http://prometheus:9090 --hours 168 --ttft 1.0
+```
+
+It expects the NVIDIA DCGM exporter and vLLM metrics. Label names vary between
+installs; the joins are in [crates/observe/src/prom.rs](crates/observe/src/prom.rs).
+
+## Repository
+
+| Path | Holds |
+|---|---|
+| [crates/observe](crates/observe) | Stage 0 observer and stage 1 curve fitter (Rust) |
+| [lab/](lab/) | Local cluster, trace replay, load sweep, end-to-end check |
+| [docs/DESIGN.md](docs/DESIGN.md) | Rules, adapters, stack, stages and gates |
+| [docs/brief/index.html](docs/brief/index.html) | The design in diagrams |
+| [docs/adr/](docs/adr/) | Decision records |
+| [research/killtests/](research/killtests/) | Earlier Python prototypes: failure-aware planning, safe fill, commitment audit |
+
+## Development
+
+```sh
+cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
+cargo deny check
+```
+
+Rust 2024, `unsafe` forbidden, no `unwrap` outside tests. CI runs the above plus
+the lab end-to-end check.
+
+## Built on
+
+llm-d (router, inference simulator), Kueue, inference-perf, Gateway API Inference
+Extension, the Run:ai fake GPU operator, and the Azure public LLM inference trace.
+
+## Licence
+
+Apache-2.0

@@ -1,0 +1,23 @@
+# Kueue owns the GPUs the model servers do not hold: two L40S in this lab.
+# Batch work queues here; a planner would later move this quota up and down.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata: { name: l40s }
+spec:
+  nodeLabels: { run.ai/simulated-gpu-node-pool: l40s }
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata: { name: batch }
+spec:
+  namespaceSelector: {}
+  resourceGroups:
+    - coveredResources: [nvidia.com/gpu]
+      flavors:
+        - name: l40s
+          resources: [{ name: nvidia.com/gpu, nominalQuota: 2 }]
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata: { name: batch, namespace: lab }
+spec: { clusterQueue: batch }

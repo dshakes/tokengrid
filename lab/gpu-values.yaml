@@ -1,0 +1,5 @@
+# Simulated GPUs: 4 per node, two types. No real hardware.
+topology:
+  nodePools:
+    a100: { gpuProduct: NVIDIA-A100-SXM4-40GB, gpuCount: 4, gpuMemory: 40960 }
+    l40s: { gpuProduct: NVIDIA-L40S, gpuCount: 4, gpuMemory: 46068 }

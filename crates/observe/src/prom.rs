@@ -1,0 +1,260 @@
+//! Prometheus input. Read-only: four range queries.
+//!
+//! Verified against the local lab (fake GPU operator and llm-d-inference-sim), not
+//! against real GPUs or a production exporter. Label names differ between installs. The
+//! joins assume DCGM series carry `Hostname`, `gpu`, `modelName` and `pod` (or
+//! `exported_pod`), and vLLM series carry `pod` and `model_name`. vLLM metric
+//! names are from the vLLM documentation (design/metrics).
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+use crate::{STEP_SECS, Sample};
+
+pub const Q_GPU: &str = "avg_over_time(DCGM_FI_DEV_GPU_UTIL[5m])";
+/// A model server that has never served a request exposes no token counter, so
+/// fall back to a gauge it always exposes. Without this its GPU reads as unallocated.
+pub const Q_TOKENS: &str = "sum by (pod, model_name) (increase(vllm:generation_tokens_total[5m])) \
+     or sum by (pod, model_name) (vllm:num_requests_running) * 0";
+pub const Q_TTFT_ALL: &str = "sum by (pod) (increase(vllm:time_to_first_token_seconds_count[5m]))";
+
+/// `le` must be one of vLLM's histogram bucket bounds, for example `1.0`.
+#[must_use]
+pub fn q_ttft_ok(le: &str) -> String {
+    format!("sum by (pod) (increase(vllm:time_to_first_token_seconds_bucket{{le=\"{le}\"}}[5m]))")
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Series {
+    pub metric: HashMap<String, String>,
+    pub values: Vec<(f64, String)>,
+}
+
+#[derive(Deserialize)]
+struct Data {
+    result: Vec<Series>,
+}
+
+#[derive(Deserialize)]
+struct Response {
+    status: String,
+    data: Option<Data>,
+    error: Option<String>,
+}
+
+/// The four query results the observer needs.
+#[derive(Debug, Default)]
+pub struct Queried {
+    pub gpu: Vec<Series>,
+    pub tokens: Vec<Series>,
+    pub ttft_ok: Vec<Series>,
+    pub ttft_all: Vec<Series>,
+}
+
+fn step_of(ts: f64) -> i64 {
+    // Prometheus timestamps fit i64 for any real date.
+    #[allow(clippy::cast_possible_truncation)]
+    let t = ts.round() as i64;
+    t
+}
+
+fn value(v: &str) -> f64 {
+    v.parse::<f64>()
+        .ok()
+        .filter(|x| x.is_finite())
+        .unwrap_or(0.0)
+}
+
+/// Join GPU series to model-server series by pod name. A GPU held by a pod that
+/// is not a model server is reported as unallocated.
+#[must_use]
+pub fn samples_from(q: &Queried) -> Vec<Sample> {
+    let mut model_of: HashMap<&str, &str> = HashMap::new();
+    let mut tokens: HashMap<(&str, i64), f64> = HashMap::new();
+    for s in &q.tokens {
+        let pod = s.metric.get("pod").map_or("", String::as_str);
+        model_of.insert(pod, s.metric.get("model_name").map_or("", String::as_str));
+        for (ts, v) in &s.values {
+            *tokens.entry((pod, step_of(*ts))).or_default() += value(v);
+        }
+    }
+    let by_pod = |series: &'_ [Series]| -> HashMap<(String, i64), f64> {
+        let mut m = HashMap::new();
+        for s in series {
+            let pod = s.metric.get("pod").cloned().unwrap_or_default();
+            for (ts, v) in &s.values {
+                m.insert((pod.clone(), step_of(*ts)), value(v));
+            }
+        }
+        m
+    };
+    let (ok, all) = (by_pod(&q.ttft_ok), by_pod(&q.ttft_all));
+
+    let pod_of = |s: &'_ Series| -> String {
+        let p = s
+            .metric
+            .get("exported_pod")
+            .or_else(|| s.metric.get("pod"))
+            .cloned()
+            .unwrap_or_default();
+        if model_of.contains_key(p.as_str()) {
+            p
+        } else {
+            String::new()
+        }
+    };
+    let mut gpus_per_pod: HashMap<(String, i64), f64> = HashMap::new();
+    for s in &q.gpu {
+        let pod = pod_of(s);
+        for (ts, _) in &s.values {
+            *gpus_per_pod.entry((pod.clone(), step_of(*ts))).or_default() += 1.0;
+        }
+    }
+
+    let label = |s: &Series, k: &str| s.metric.get(k).cloned().unwrap_or_else(|| "?".to_owned());
+    let mut out = Vec::new();
+    for s in &q.gpu {
+        let pod = pod_of(s);
+        for (ts, _) in &s.values {
+            let ts = step_of(*ts);
+            let key = (pod.clone(), ts);
+            let share = gpus_per_pod.get(&key).copied().unwrap_or(1.0).max(1.0);
+            let tok = if pod.is_empty() {
+                0.0
+            } else {
+                tokens.get(&(pod.as_str(), ts)).copied().unwrap_or(0.0) / share
+            };
+            let ttft_ok = match (ok.get(&key), all.get(&key)) {
+                (Some(o), Some(a)) if *a > 0.0 && !pod.is_empty() => Some((o / a).clamp(0.0, 1.0)),
+                _ => None,
+            };
+            out.push(Sample {
+                ts,
+                gpu: format!("{}/{}", label(s, "Hostname"), label(s, "gpu")),
+                gpu_type: label(s, "modelName"),
+                model: model_of
+                    .get(pod.as_str())
+                    .map(|m| (*m).to_owned())
+                    .unwrap_or_default(),
+                pod: pod.clone(),
+                tokens: tok,
+                ttft_ok,
+            });
+        }
+    }
+    out
+}
+
+/// Parse one `query_range` response body.
+///
+/// # Errors
+/// When the body is not valid JSON or Prometheus reports an error.
+pub fn parse(body: &str) -> Result<Vec<Series>> {
+    let r: Response =
+        serde_json::from_str(body).context("prometheus response is not valid JSON")?;
+    if r.status != "success" {
+        bail!(
+            "prometheus: {}",
+            r.error.unwrap_or_else(|| "unknown error".to_owned())
+        );
+    }
+    Ok(r.data.map(|d| d.result).unwrap_or_default())
+}
+
+/// Run the four queries over the last `hours`. A bearer token, if needed, is
+/// read from the `PROM_TOKEN` environment variable and never logged.
+///
+/// # Errors
+/// On a bad URL, a network or HTTP failure, or a Prometheus error.
+pub async fn fetch(base: &str, hours: f64, le: &str) -> Result<Queried> {
+    let url = reqwest::Url::parse(base)
+        .context("--url is not a valid URL")?
+        .join("api/v1/query_range")?;
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("--url must be http or https");
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let token = std::env::var("PROM_TOKEN").ok().filter(|t| !t.is_empty());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let end = i64::try_from(now)? / STEP_SECS * STEP_SECS;
+    #[allow(clippy::cast_possible_truncation)]
+    let start = end - (hours * 3600.0) as i64;
+
+    let run = async |query: String| -> Result<Vec<Series>> {
+        let mut req = client.get(url.clone()).query(&[
+            ("query", query.as_str()),
+            ("start", &start.to_string()),
+            ("end", &end.to_string()),
+            ("step", &STEP_SECS.to_string()),
+        ]);
+        if let Some(t) = &token {
+            req = req.bearer_auth(t);
+        }
+        let body = req.send().await?.error_for_status()?.text().await?;
+        parse(&body)
+    };
+    let (gpu, tokens, ttft_ok, ttft_all) = tokio::try_join!(
+        run(Q_GPU.to_owned()),
+        run(Q_TOKENS.to_owned()),
+        run(q_ttft_ok(le)),
+        run(Q_TTFT_ALL.to_owned()),
+    )?;
+    Ok(Queried {
+        gpu,
+        tokens,
+        ttft_ok,
+        ttft_all,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Bucket, analyse};
+
+    fn series(json: &str) -> Vec<Series> {
+        parse(&format!(
+            r#"{{"status":"success","data":{{"result":{json}}}}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn joins_gpus_to_model_servers_by_pod() {
+        let q = Queried {
+            gpu: series(
+                r#"[{"metric":{"Hostname":"n1","gpu":"0","modelName":"A100","exported_pod":"p1"},"values":[[0,"50"],[300,"50"]]},
+                    {"metric":{"Hostname":"n1","gpu":"1","modelName":"A100"},"values":[[0,"0"],[300,"0"]]},
+                    {"metric":{"Hostname":"n1","gpu":"2","modelName":"A100","pod":"trainer"},"values":[[0,"90"]]}]"#,
+            ),
+            tokens: series(
+                r#"[{"metric":{"pod":"p1","model_name":"m"},"values":[[0,"100"],[300,"0"]]}]"#,
+            ),
+            ttft_ok: series(r#"[{"metric":{"pod":"p1"},"values":[[0,"9"]]}]"#),
+            ttft_all: series(r#"[{"metric":{"pod":"p1"},"values":[[0,"10"]]}]"#),
+        };
+        let r = analyse(&samples_from(&q), 0.3);
+        assert!((r.slo_tokens - 90.0).abs() < 1e-6);
+        assert!(
+            (r.hours[&Bucket::Unallocated] * 12.0 - 3.0).abs() < 1e-6,
+            "idle GPU twice, non-model pod once"
+        );
+        assert!((r.hours[&Bucket::ColdModel] * 12.0 - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn prometheus_errors_surface() {
+        let e = parse(r#"{"status":"error","error":"bad query"}"#).unwrap_err();
+        assert!(e.to_string().contains("bad query"));
+        assert!(parse("not json").is_err());
+    }
+}

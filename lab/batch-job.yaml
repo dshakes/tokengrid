@@ -1,0 +1,20 @@
+# kubectl create -f this file three times: quota is two GPUs, so one waits.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: batch-eval-
+  namespace: lab
+  labels: { kueue.x-k8s.io/queue-name: batch }
+spec:
+  suspend: true
+  template:
+    metadata:
+      annotations: { run.ai/simulated-gpu-utilization: "80-100" }
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: work
+          image: curlimages/curl:8.11.1
+          command: ["sleep", "900"]
+          resources:
+            limits: { nvidia.com/gpu: 1 }
