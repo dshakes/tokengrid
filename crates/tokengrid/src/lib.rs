@@ -9,6 +9,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod advise;
+pub mod agent;
 pub mod apply;
 pub mod curve;
 pub mod k8s;

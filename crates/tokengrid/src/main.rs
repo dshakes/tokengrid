@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use tokengrid::apply::{Step, Verifier};
-use tokengrid::{Bucket, Report, Sample, advise, analyse, apply, curve, demo, k8s, prom};
+use tokengrid::{Bucket, Report, Sample, advise, agent, analyse, apply, curve, demo, k8s, prom};
 
 /// Read-only audit of where reserved GPU-hours go and what they produce.
 #[derive(Parser)]
@@ -24,6 +24,16 @@ struct Cli {
     /// Spare capacity to keep above observed peak, as a fraction.
     #[arg(long, global = true, default_value_t = 0.2)]
     headroom: f64,
+    /// With `--advise`: let the capacity agent read the evidence, choose the headroom
+    /// and say what to measure next. Calls the Claude API; proposes only, never applies.
+    #[arg(long, global = true, requires = "advise")]
+    agent: bool,
+    /// Hard ceiling on input plus output tokens for one agent run.
+    #[arg(long, global = true, default_value_t = 150_000)]
+    agent_max_tokens: i64,
+    /// Hard ceiling on model turns for one agent run.
+    #[arg(long, global = true, default_value_t = 8)]
+    agent_max_turns: u32,
 }
 
 #[derive(Subcommand)]
@@ -255,6 +265,26 @@ async fn main() -> Result<()> {
                         .with_context(|| format!("{} is not a curve", path.display()))?,
                 );
             }
+        }
+        if cli.agent {
+            let client = anthropic::Client::from_env().context(
+                "no Claude API credentials: run `ant auth login` or set ANTHROPIC_API_KEY",
+            )?;
+            let evidence = agent::Evidence {
+                samples: &samples,
+                curves: &curves,
+                light: cli.light,
+            };
+            let limits = agent::Limits {
+                max_turns: cli.agent_max_turns,
+                max_total_tokens: cli.agent_max_tokens,
+            };
+            let outcome = agent::run(&client, &evidence, limits).await?;
+            println!("{}", serde_json::to_string_pretty(&outcome)?);
+            if outcome.proposal.is_none() {
+                std::process::exit(3);
+            }
+            return Ok(());
         }
         println!(
             "{}",

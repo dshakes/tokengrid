@@ -41,6 +41,7 @@ in one place and decides across it. Tokengrid is that layer and replaces none of
 | 1 Measure | Capacity curve per model and GPU type from a stepped load test | Built, checked against the simulator's known limits |
 | 2 Advise | Proposed replica counts per model and GPU type, from observed peak and measured capacity | First cut built: sizes each group on its own. Replay and cross-GPU moves not built |
 | 3 Act on GPUs | Applies an approved plan one change at a time: verify, roll back on a miss, skip stale entries | First adapter built (Deployment replicas), tested end to end in the lab. llm-d weights, Kueue quotas and sleep/wake adapters not built |
+| Agent | Capacity agent: reads the evidence through read-only tools, chooses headroom, says what to measure next. Proposes only | Built on the Claude API with hard turn and token ceilings; proposals naming anything not in the evidence are rejected. One live run on the lab |
 | 4 Providers | Quotas, overflow and failover through gateways | Designed |
 | 5 Global | Multi-region, buying advice, agents, self-service onboarding | Designed |
 
@@ -57,6 +58,7 @@ lab/e2e.sh                # stage 0: assert the observer sees the lab's known la
 lab/sweep.sh mid          # stage 1: step the load on one model server
 cargo run -- curve lab/.cache/sweep/mid --model lab/mid --gpu-type NVIDIA-L40S --ttft 1.0
 cargo run -- --advise lab/.cache/curves prom --url http://127.0.0.1:19090 --hours 3   # stage 2: proposed changes
+cargo run -- --advise lab/.cache/curves --agent prom --url http://127.0.0.1:19090 --hours 1  # agent proposal (calls the Claude API)
 cargo run -- apply advice.json --namespace lab --prom http://127.0.0.1:19090            # stage 3: dry run
 cargo run -- apply advice.json --namespace lab --prom http://127.0.0.1:19090 --approve  # apply, verify, roll back on a miss
 lab/up.sh down
@@ -92,11 +94,34 @@ flowchart LR
 | Stage 3 with an impossible latency target | Change applied, verification failed, replicas restored, later changes not attempted |
 | Stage 3 with the real target | Idle model scaled to zero and verified; an entry whose pods had changed was skipped as stale |
 
+| Capacity agent on the lab (live, 2 turns, 5,298 tokens) | Proposed 30% headroom so two `hot` replicas keep one-failure cover, and asked to measure the one model with no curve |
+
 Known gap the lab exposed: load-test traffic is counted as demand. Sweeps must
 run on replicas taken out of the serving pool, or their window excluded.
 
 The lab checks plumbing, labels, integration and method. Its latencies are
 configured, not measured, so it says nothing about real GPU performance.
+
+## The agent
+
+```mermaid
+flowchart LR
+  E[(Evidence<br/>report, curves)] -->|read-only tools| AG[Capacity agent<br/>Claude]
+  AG -->|submit_proposal| CK{Deterministic check<br/>range, known names}
+  CK -->|rejected with reason| AG
+  CK -->|accepted| PR[Proposal + advice file]
+  PR --> H[Person approves] --> AP[tokengrid apply<br/>verify, roll back]
+```
+
+The agent has no write tool. Cluster labels reach it as tool output and are
+treated as data. Each run has a turn ceiling and a token ceiling (default 8 and
+150,000). It needs Claude API credentials:
+
+```sh
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+```
+
+The default model, Claude Opus 5.6, requires 30-day data retention on the account.
 
 ## Against a real cluster
 
