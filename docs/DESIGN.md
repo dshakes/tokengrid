@@ -1,6 +1,6 @@
 # Design: a decision plane for inference
 
-Diagrams: [brief/index.html](brief/index.html).
+Diagrams: [index.html](index.html).
 Status: stages 0 and 1 built and tested against a simulated cluster. Nothing has run on a real fleet.
 
 ## Thesis

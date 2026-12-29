@@ -141,7 +141,7 @@ installs; the joins are in [crates/tokengrid/src/prom.rs](crates/tokengrid/src/p
 | [crates/tokengrid](crates/tokengrid) | Stage 0 observer and stage 1 curve fitter (Rust) |
 | [lab/](lab/) | Local cluster, trace replay, load sweep, end-to-end check |
 | [docs/DESIGN.md](docs/DESIGN.md) | Rules, adapters, stack, stages and gates |
-| [docs/brief/index.html](docs/brief/index.html) | The design in diagrams |
+| [docs/index.html](docs/index.html) | The project site: start steps and the design in diagrams |
 | [docs/adr/](docs/adr/) | Decision records |
 | [research/killtests/](research/killtests/) | Earlier Python prototypes: failure-aware planning, safe fill, commitment audit |
 
