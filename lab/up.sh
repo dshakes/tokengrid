@@ -24,7 +24,12 @@ kubectl apply -f "https://github.com/llm-d/llm-d-router/releases/download/$ROUTE
 # Kueue's webhook admits every Deployment: it must be up before anything else deploys.
 kubectl -n kueue-system wait deploy/kueue-controller-manager --for=condition=available --timeout=5m
 
-kubectl apply -f prometheus.yaml -f fleet.yaml -f kueue.yaml
+# "Available" comes a moment before the webhook answers, so retry.
+n=0
+until kubectl apply -f prometheus.yaml -f fleet.yaml -f kueue.yaml; do
+  n=$((n + 1)); [ "$n" -lt 24 ] || { echo "Kueue webhook never answered" >&2; exit 1; }
+  sleep 5
+done
 helm upgrade -i hot oci://ghcr.io/llm-d/charts/llm-d-router-standalone --version "$ROUTER_CHART" -n lab -f router-values.yaml
 for d in prometheus hot hot-epp; do kubectl -n lab rollout status "deploy/$d" --timeout=5m; done
 for _ in 1 2 3; do kubectl create -f batch-job.yaml; done
