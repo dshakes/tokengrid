@@ -8,6 +8,7 @@
 //! busy looks fine. Stage 1 replaces that with measured capacity curves.
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
+pub mod advise;
 pub mod curve;
 pub mod prom;
 

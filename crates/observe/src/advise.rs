@@ -1,0 +1,209 @@
+//! Stage 2: propose replica counts from observed demand and measured capacity.
+//!
+//! Read-only. The output is a diff for a person to review; nothing is applied.
+//! A group with no capacity curve is reported as unmeasured and left alone:
+//! the measured model is the only input to a decision.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use serde::Serialize;
+
+use crate::curve::Curve;
+use crate::{STEP_SECS, Sample};
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    /// No demand in the window: candidate for sleep.
+    Sleep,
+    ScaleDown,
+    Keep,
+    ScaleUp,
+    /// No capacity curve for this model on this GPU type.
+    Unmeasured,
+    /// The curve never met the latency target on this GPU type.
+    CannotMeetTarget,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Change {
+    pub model: String,
+    pub gpu_type: String,
+    pub action: Action,
+    /// GPUs held at the latest observed step.
+    pub current: usize,
+    /// GPUs needed for peak demand plus headroom. `None` when not computable.
+    pub proposed: Option<usize>,
+    /// Peak output tokens per second over any five-minute step.
+    pub peak_tokens_per_sec: f64,
+    /// Measured output tokens per second per GPU at the latency target.
+    pub capacity_tokens_per_sec: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Advice {
+    pub headroom: f64,
+    pub changes: Vec<Change>,
+    /// Net GPUs the proposal frees (negative: it needs more).
+    pub gpus_freed: i64,
+}
+
+/// ponytail: sizes each (model, GPU type) group on its own and assumes one GPU
+/// per replica. Moving a model between GPU types needs the stage 3 solver.
+#[must_use]
+pub fn advise(samples: &[Sample], curves: &[Curve], headroom: f64) -> Advice {
+    let latest = samples.iter().map(|s| s.ts).max().unwrap_or(0);
+    let mut tokens: BTreeMap<(&str, &str), HashMap<i64, f64>> = BTreeMap::new();
+    let mut gpus_now: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
+    for s in samples.iter().filter(|s| !s.model.is_empty()) {
+        let key = (s.model.as_str(), s.gpu_type.as_str());
+        *tokens.entry(key).or_default().entry(s.ts).or_default() += s.tokens;
+        let held = gpus_now.entry(key).or_default();
+        if s.ts == latest {
+            held.insert(s.gpu.as_str());
+        }
+    }
+    let capacity: HashMap<(&str, &str), Option<f64>> = curves
+        .iter()
+        .map(|c| {
+            (
+                (c.model.as_str(), c.gpu_type.as_str()),
+                c.capacity_tokens_per_sec,
+            )
+        })
+        .collect();
+
+    let mut changes = Vec::new();
+    let mut freed = 0_i64;
+    for (key, by_step) in &tokens {
+        let current = gpus_now.get(key).map_or(0, BTreeSet::len);
+        let peak = by_step.values().copied().fold(0.0, f64::max) / STEP_SECS as f64;
+        let cap = capacity.get(key).copied();
+        let (action, proposed) = match cap {
+            _ if peak <= 0.0 => (Action::Sleep, Some(0)),
+            None => (Action::Unmeasured, None),
+            Some(None) => (Action::CannotMeetTarget, None),
+            Some(Some(c)) if c <= 0.0 => (Action::CannotMeetTarget, None),
+            Some(Some(c)) => {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let need = ((peak * (1.0 + headroom) / c).ceil() as usize).max(1);
+                let action = match need.cmp(&current) {
+                    std::cmp::Ordering::Less => Action::ScaleDown,
+                    std::cmp::Ordering::Equal => Action::Keep,
+                    std::cmp::Ordering::Greater => Action::ScaleUp,
+                };
+                (action, Some(need))
+            }
+        };
+        if let Some(p) = proposed {
+            freed +=
+                i64::try_from(current).unwrap_or(i64::MAX) - i64::try_from(p).unwrap_or(i64::MAX);
+        }
+        changes.push(Change {
+            model: key.0.to_owned(),
+            gpu_type: key.1.to_owned(),
+            action,
+            current,
+            proposed,
+            peak_tokens_per_sec: peak,
+            capacity_tokens_per_sec: cap.flatten(),
+        });
+    }
+    Advice {
+        headroom,
+        changes,
+        gpus_freed: freed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(ts: i64, gpu: &str, model: &str, tokens: f64) -> Sample {
+        Sample {
+            ts,
+            gpu: gpu.to_owned(),
+            gpu_type: "A100".to_owned(),
+            pod: format!("{model}-{gpu}"),
+            model: model.to_owned(),
+            tokens,
+            ttft_ok: None,
+        }
+    }
+
+    fn curve(model: &str, cap: Option<f64>) -> Curve {
+        Curve {
+            model: model.to_owned(),
+            gpu_type: "A100".to_owned(),
+            ttft_target: 1.0,
+            points: vec![],
+            capacity_rps: cap.map(|c| c / 100.0),
+            capacity_tokens_per_sec: cap,
+            lower_bound: false,
+        }
+    }
+
+    fn find<'a>(a: &'a Advice, model: &str) -> &'a Change {
+        a.changes.iter().find(|c| c.model == model).unwrap()
+    }
+
+    #[test]
+    fn sizes_to_peak_plus_headroom() {
+        // Three GPUs; peak step carries 60,000 tokens = 200 tokens/s. With 20%
+        // headroom that is 240 tokens/s; at 150 per GPU, two GPUs are enough.
+        let mut s = Vec::new();
+        for g in ["g0", "g1", "g2"] {
+            s.push(sample(0, g, "hot", 10_000.0));
+            s.push(sample(300, g, "hot", 20_000.0));
+        }
+        let a = advise(&s, &[curve("hot", Some(150.0))], 0.2);
+        let c = find(&a, "hot");
+        assert_eq!(
+            (c.current, c.proposed, &c.action),
+            (3, Some(2), &Action::ScaleDown)
+        );
+        assert_eq!(a.gpus_freed, 1);
+    }
+
+    #[test]
+    fn no_demand_is_a_sleep_candidate_even_without_a_curve() {
+        let s = vec![sample(0, "g0", "tail", 0.0), sample(300, "g0", "tail", 0.0)];
+        let a = advise(&s, &[], 0.2);
+        assert_eq!(find(&a, "tail").action, Action::Sleep);
+        assert_eq!(a.gpus_freed, 1);
+    }
+
+    #[test]
+    fn demand_without_a_curve_is_left_alone() {
+        let a = advise(&[sample(0, "g0", "m", 5_000.0)], &[], 0.2);
+        let c = find(&a, "m");
+        assert_eq!((&c.action, c.proposed), (&Action::Unmeasured, None));
+        assert_eq!(a.gpus_freed, 0);
+    }
+
+    #[test]
+    fn a_curve_that_never_met_the_target_blocks_the_proposal() {
+        let a = advise(&[sample(0, "g0", "m", 5_000.0)], &[curve("m", None)], 0.2);
+        assert_eq!(find(&a, "m").action, Action::CannotMeetTarget);
+    }
+
+    #[test]
+    fn scales_up_when_peak_exceeds_capacity() {
+        // 90,000 tokens in a step = 300 tokens/s on one GPU rated 150.
+        let a = advise(
+            &[sample(0, "g0", "m", 90_000.0)],
+            &[curve("m", Some(150.0))],
+            0.0,
+        );
+        let c = find(&a, "m");
+        assert_eq!((c.proposed, &c.action), (Some(2), &Action::ScaleUp));
+        assert_eq!(a.gpus_freed, -1);
+    }
+
+    #[test]
+    fn unallocated_gpus_are_ignored() {
+        let a = advise(&[sample(0, "g0", "", 0.0)], &[], 0.2);
+        assert!(a.changes.is_empty());
+    }
+}

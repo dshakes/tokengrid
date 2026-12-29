@@ -166,5 +166,7 @@ one binary with none of them.
 - Adapters are a maintenance load; each upstream release can break one.
 - The stage 0 Prometheus path is untested against a live cluster; label names vary.
 - "Agents choose what to measure next" has not been checked against prior art.
+- Measurement traffic is indistinguishable from demand in engine metrics. Stage 1 must
+  measure on replicas outside the serving pool, or stage 2 must exclude those windows.
 - Earlier prototypes (failure planning, safe fill, commitment audit) are in
   `research/killtests/` in Python and would be ported only when their stage arrives.

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use observe::{Bucket, Report, Sample, analyse, curve, demo, prom};
+use observe::{Bucket, Report, Sample, advise, analyse, curve, demo, prom};
 
 /// Read-only audit of where reserved GPU-hours go and what they produce.
 #[derive(Parser)]
@@ -16,6 +16,13 @@ struct Cli {
     /// Print the report as JSON.
     #[arg(long, global = true)]
     json: bool,
+    /// Stage 2: instead of the report, propose replica counts using the capacity
+    /// curves (JSON files written by `curve`) in this directory.
+    #[arg(long, global = true)]
+    advise: Option<PathBuf>,
+    /// Spare capacity to keep above observed peak, as a fraction.
+    #[arg(long, global = true, default_value_t = 0.2)]
+    headroom: f64,
 }
 
 #[derive(Subcommand)]
@@ -115,6 +122,26 @@ async fn main() -> Result<()> {
             demo()
         }
     };
+    if let Some(dir) = &cli.advise {
+        let mut curves = Vec::new();
+        for entry in
+            std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))?
+        {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "json") {
+                let body = std::fs::read_to_string(&path)?;
+                curves.push(
+                    serde_json::from_str(&body)
+                        .with_context(|| format!("{} is not a curve", path.display()))?,
+                );
+            }
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&advise::advise(&samples, &curves, cli.headroom))?
+        );
+        return Ok(());
+    }
     let report = analyse(&samples, cli.light);
     if cli.json {
         println!("{}", serde_json::to_string_pretty(&report)?);

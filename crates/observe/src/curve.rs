@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 /// A step counts as failed above this share of failed requests.
 const MAX_ERROR_RATE: f64 = 0.01;
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Point {
     /// Achieved requests per second.
     pub rate: f64,
@@ -23,7 +23,7 @@ pub struct Point {
     pub error_rate: f64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Curve {
     pub model: String,
     pub gpu_type: String,

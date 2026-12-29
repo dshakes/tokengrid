@@ -39,7 +39,7 @@ in one place and decides across it. Tokengrid is that layer and replaces none of
 |---|---|---|
 | 0 Observe | Where reserved GPU-hours go: unallocated, cold model, spare, light, working | Built, tested end to end in the lab |
 | 1 Measure | Capacity curve per model and GPU type from a stepped load test | Built, checked against the simulator's known limits |
-| 2 Advise | A plan as a diff, replayed against recorded traffic | Designed |
+| 2 Advise | Proposed replica counts per model and GPU type, from observed peak and measured capacity | First cut built: sizes each group on its own. Replay and cross-GPU moves not built |
 | 3 Act on GPUs | Applies plans through llm-d, Kueue, sleep and wake, with canary and rollback | Designed |
 | 4 Providers | Quotas, overflow and failover through gateways | Designed |
 | 5 Global | Multi-region, buying advice, agents, self-service onboarding | Designed |
@@ -56,6 +56,7 @@ lab/replay.sh             # replay the public Azure LLM trace through the llm-d 
 lab/e2e.sh                # stage 0: assert the observer sees the lab's known layout
 lab/sweep.sh mid          # stage 1: step the load on one model server
 cargo run -- curve lab/.cache/sweep/mid --model lab/mid --gpu-type NVIDIA-L40S --ttft 1.0
+cargo run -- --advise lab/.cache/curves prom --url http://127.0.0.1:19090 --hours 3   # stage 2: proposed changes
 lab/up.sh down
 ```
 
@@ -83,6 +84,11 @@ flowchart LR
 | Stage 0 against a lab built as 25% cold, 25% unallocated, 50% serving | Reported 26 / 29 / 41, and named both idle models |
 | Azure trace through the llm-d router | 19,366 of 19,366 requests succeeded, spread evenly over three replicas |
 | Stage 1 on a simulator configured to saturate near 296 tokens/s (L40S) and 606 (A100) | Measured 293 and 580; capacity at a 1 s first-token target: 2.2 and 4.4 requests/s |
+
+| Stage 2 on the lab after the trace replay | `hot`: 3 → 4 GPUs (trace peak 1,334 tokens/s against 487 per GPU, 20% headroom); idle model left alone because it has no curve |
+
+Known gap the lab exposed: load-test traffic is counted as demand. Sweeps must
+run on replicas taken out of the serving pool, or their window excluded.
 
 The lab checks plumbing, labels, integration and method. Its latencies are
 configured, not measured, so it says nothing about real GPU performance.
