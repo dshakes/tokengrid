@@ -1,0 +1,128 @@
+[
+ {
+  "seq": 0,
+  "ts": 1798594884,
+  "prev": "",
+  "entry": {
+   "agent": {
+    "proposal": {
+     "summary": "Of 8.33 reserved GPU-hours observed, 2.0 (24%) did useful work; 3.5 were unallocated, 1.5 went to spare replicas and 1.25 to models holding GPUs while serving nothing. I propose 30% headroom, which scales lab/hot from 3 to 2 replicas and sleeps lab/tail-b, freeing 2 A100s. lab/mid stays at 1 replica, and lab/tail-a stays as it is because it has no capacity curve. Replaying this showed no steps over capacity and no regressions, but the replay covers only six five-minute steps. A 20% headroom also replayed cleanly and would free 3 GPUs, but it leaves lab/hot on one replica at about 82% of measured capacity at peak (399.8 of 487.3 tokens/s), with no second replica if that one fails. I do not think 30 minutes of evidence justifies that yet.",
+     "headroom": 0.3,
+     "measure_next": [
+      {
+       "model": "lab/tail-a",
+       "gpu_type": "NVIDIA-L40S",
+       "reason": "It has demand (peak 0.44 tokens/s) but no capacity curve, so this measurement would let the advice size its replica count instead of leaving it unmeasured."
+      }
+     ],
+     "risks": [
+      "The replay covers only six five-minute steps per model, so daily or weekly peaks may be missing; compare lab/hot's longer traffic history with its 399.8 tokens/s observed peak.",
+      "lab/tail-b had zero demand in the window, but sleeping it means a later request may wait for a wake-up; confirm its owner accepts that and that wake-up works. Wake-up time was not measured in the evidence I read.",
+      "lab/hot at 2 replicas would run at about 41% of measured capacity at the observed peak, but losing one replica would put the other at about 82%; check that latency is acceptable at that load.",
+      "The replay returned no peak load figures (peak_load_proposed is null for every model), so the load percentages here are calculated from the advice's peak and capacity values.",
+      "Freed GPUs only save money if they are reused or released: 3.5 GPU-hours were already unallocated in this window."
+     ]
+    },
+    "advice": null,
+    "stopped": "proposed",
+    "turns": 3,
+    "tokens_used": 10384
+   }
+  },
+  "hash": "ea54b5bff4d3a6ac61c23c362ce00df1eba52d72c5e6c6ca24b5980d1bfe05a1"
+ },
+ {
+  "seq": 1,
+  "ts": 1798595004,
+  "prev": "ea54b5bff4d3a6ac61c23c362ce00df1eba52d72c5e6c6ca24b5980d1bfe05a1",
+  "entry": {
+   "ok": true,
+   "namespace": "lab",
+   "events": [
+    {
+     "event": "proposed",
+     "step": {
+      "target": "hot",
+      "model": "lab/hot",
+      "from": 3,
+      "to": 2
+     }
+    },
+    {
+     "event": "applied",
+     "step": {
+      "target": "hot",
+      "model": "lab/hot",
+      "from": 3,
+      "to": 2
+     }
+    },
+    {
+     "event": "verified",
+     "step": {
+      "target": "hot",
+      "model": "lab/hot",
+      "from": 3,
+      "to": 2
+     }
+    },
+    {
+     "event": "proposed",
+     "step": {
+      "target": "tail-b",
+      "model": "lab/tail-b",
+      "from": 1,
+      "to": 0
+     }
+    },
+    {
+     "event": "applied",
+     "step": {
+      "target": "tail-b",
+      "model": "lab/tail-b",
+      "from": 1,
+      "to": 0
+     }
+    },
+    {
+     "event": "verified",
+     "step": {
+      "target": "tail-b",
+      "model": "lab/tail-b",
+      "from": 1,
+      "to": 0
+     }
+    },
+    {
+     "event": "proposed",
+     "step": {
+      "target": "clusterqueue/batch/a100",
+      "model": "batch",
+      "from": 0,
+      "to": 2
+     }
+    },
+    {
+     "event": "applied",
+     "step": {
+      "target": "clusterqueue/batch/a100",
+      "model": "batch",
+      "from": 0,
+      "to": 2
+     }
+    },
+    {
+     "event": "verified",
+     "step": {
+      "target": "clusterqueue/batch/a100",
+      "model": "batch",
+      "from": 0,
+      "to": 2
+     }
+    }
+   ],
+   "stale": []
+  },
+  "hash": "46f6dcfdd15d4fb4e35a65160652d22b4febb7da58e6a9e7429482833e202559"
+ }
+]

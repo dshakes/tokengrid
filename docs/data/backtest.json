@@ -1,0 +1,37 @@
+{
+  "groups": [
+    {
+      "model": "lab/hot",
+      "gpu_type": "NVIDIA-A100-SXM4-40GB",
+      "steps": 6,
+      "over_now": 0,
+      "over_proposed": 0,
+      "peak_load_proposed": null
+    },
+    {
+      "model": "lab/mid",
+      "gpu_type": "NVIDIA-L40S",
+      "steps": 6,
+      "over_now": 0,
+      "over_proposed": 0,
+      "peak_load_proposed": null
+    },
+    {
+      "model": "lab/tail-a",
+      "gpu_type": "NVIDIA-L40S",
+      "steps": 6,
+      "over_now": 0,
+      "over_proposed": 0,
+      "peak_load_proposed": null
+    },
+    {
+      "model": "lab/tail-b",
+      "gpu_type": "NVIDIA-A100-SXM4-40GB",
+      "steps": 6,
+      "over_now": 0,
+      "over_proposed": 0,
+      "peak_load_proposed": null
+    }
+  ],
+  "regressions": 0
+}

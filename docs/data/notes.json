@@ -1,0 +1,4 @@
+{
+ "series": "The missing burst near 01:17 is real. An earlier run put this model to sleep five minutes before it: the forecast was reading data six minutes old. That is fixed, with a test, and the fixed forecast keeps this model awake.",
+ "wake": "This model was asleep because an earlier run, before a forecast fix, had put it to sleep too close to a burst. This cycle saw demand due, took the workload's zero replicas from the cluster rather than from lagging metrics, and woke it."
+}

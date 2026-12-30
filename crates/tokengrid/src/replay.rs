@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, HashMap};
 use serde::Serialize;
 
 use crate::advise::Advice;
+use crate::curve::Curve;
+use crate::forecast::Forecast;
 use crate::{STEP_SECS, Sample};
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -76,10 +78,109 @@ pub fn replay(samples: &[Sample], advice: &Advice) -> Replay {
     }
 }
 
+/// Backtest sizing on a forecast, the way the controller would have run it: at
+/// each past step, size the group on what the forecast said then, and count
+/// the steps where the demand that followed was more than that. A model with
+/// no curve is only judged on sleep: demand that arrived while it would have
+/// been asleep. `over_now` uses the GPUs held at the latest step.
+#[must_use]
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+pub fn backtest(samples: &[Sample], curves: &[Curve], headroom: f64, forecast: Forecast) -> Replay {
+    let latest = samples.iter().map(|s| s.ts).max().unwrap_or(0);
+    let first = samples.iter().map(|s| s.ts).min().unwrap_or(0);
+    let mut demand: BTreeMap<(&str, &str), HashMap<i64, f64>> = BTreeMap::new();
+    let mut held: HashMap<(&str, &str), usize> = HashMap::new();
+    for s in samples.iter().filter(|s| !s.model.is_empty()) {
+        let key = (s.model.as_str(), s.gpu_type.as_str());
+        *demand.entry(key).or_default().entry(s.ts).or_default() += s.tokens;
+        if s.ts == latest {
+            *held.entry(key).or_default() += 1;
+        }
+    }
+    let mut groups = Vec::new();
+    for (key, series) in &demand {
+        let cap = curves
+            .iter()
+            .find(|c| c.model == key.0 && c.gpu_type == key.1)
+            .and_then(|c| c.capacity_tokens_per_sec)
+            .filter(|c| *c > 0.0);
+        let now = held.get(key).copied().unwrap_or(0) as f64;
+        let (mut steps, mut over_now, mut over_proposed) = (0, 0, 0);
+        let mut t = first;
+        while t < latest {
+            let known: HashMap<i64, f64> = series
+                .iter()
+                .filter(|(ts, _)| **ts <= t)
+                .map(|(a, b)| (*a, *b))
+                .collect();
+            let next = series.get(&(t + STEP_SECS)).copied().unwrap_or(0.0) / STEP_SECS as f64;
+            t += STEP_SECS;
+            let Some(expected) = forecast.peak(&known, first, t - STEP_SECS) else {
+                continue;
+            };
+            steps += 1;
+            let expected = expected / STEP_SECS as f64;
+            let room = match cap {
+                _ if expected <= 0.0 => 0.0,
+                None => f64::INFINITY,
+                Some(c) => (expected * (1.0 + headroom) / c).ceil().max(1.0) * c,
+            };
+            over_proposed += usize::from(next > room);
+            over_now += usize::from(cap.is_some_and(|c| next > now * c));
+        }
+        groups.push(Replayed {
+            model: key.0.to_owned(),
+            gpu_type: key.1.to_owned(),
+            steps,
+            over_now,
+            over_proposed,
+            peak_load_proposed: None,
+        });
+    }
+    let regressions = groups
+        .iter()
+        .filter(|g| g.over_proposed > g.over_now)
+        .count();
+    Replay {
+        groups,
+        regressions,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::advise::{Action, Change};
+
+    #[test]
+    fn backtest_passes_a_regular_burst_and_flags_one_the_forecast_could_not_see() {
+        let f = Forecast {
+            horizon_secs: 600,
+            season_secs: 3600,
+        };
+        let fleet = |bursts: &[i64]| -> Vec<Sample> {
+            (0..=48)
+                .map(|k| k * 300)
+                .map(|ts| s(ts, if bursts.contains(&ts) { 50.0 } else { 0.0 }))
+                .collect()
+        };
+        // Hourly at the same phase: every burst after the first season was expected.
+        let regular = backtest(&fleet(&[600, 4200, 7800, 11_400]), &[], 0.2, f);
+        assert_eq!(
+            (regular.regressions, regular.groups[0].over_proposed),
+            (0, 0)
+        );
+        // One burst off the pattern arrives while the model would have been asleep.
+        let surprise = backtest(&fleet(&[600, 4200, 9900]), &[], 0.2, f);
+        assert_eq!(
+            (surprise.regressions, surprise.groups[0].over_proposed),
+            (1, 1)
+        );
+    }
 
     fn s(ts: i64, tokens_per_sec: f64) -> Sample {
         Sample {
@@ -105,6 +206,7 @@ mod tests {
                 pods: vec![],
                 proposed: Some(proposed),
                 peak_tokens_per_sec: 0.0,
+                forecast_tokens_per_sec: None,
                 capacity_tokens_per_sec: Some(100.0),
             }],
         }

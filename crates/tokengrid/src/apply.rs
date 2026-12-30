@@ -9,7 +9,10 @@
 use std::time::Duration;
 
 use anyhow::Result;
+use opentelemetry::KeyValue;
 use serde::Serialize;
+
+use crate::trace;
 
 /// One integer change on one target: replicas on a Deployment, GPUs in a Kueue
 /// quota, a route's weight on a gateway. A positive change consumes capacity.
@@ -81,8 +84,17 @@ pub async fn run<A: Adapter, V: Verifier>(
     let mut log = Vec::new();
     let mut stale = false;
     for step in steps {
+        let _span = trace::span(
+            "tokengrid.apply.step",
+            [
+                KeyValue::new("tokengrid.target", step.target.clone()),
+                KeyValue::new("tokengrid.from", i64::from(step.from)),
+                KeyValue::new("tokengrid.to", i64::from(step.to)),
+            ],
+        );
         log.push(Event::Proposed { step: step.clone() });
         if stale && step.to > step.from {
+            trace::set("tokengrid.outcome", "skipped");
             log.push(Event::Skipped { step: step.clone() });
             continue;
         }
@@ -102,6 +114,7 @@ pub async fn run<A: Adapter, V: Verifier>(
                 found,
             });
             stale = true;
+            trace::set("tokengrid.outcome", "stale");
             continue;
         }
         let outcome = async {
@@ -113,12 +126,14 @@ pub async fn run<A: Adapter, V: Verifier>(
         .await;
         let reason = match outcome {
             Ok(true) => {
+                trace::set("tokengrid.outcome", "verified");
                 log.push(Event::Verified { step: step.clone() });
                 continue;
             }
             Ok(false) => "latency target missed after the change".to_owned(),
             Err(e) => format!("{e:#}"),
         };
+        trace::set("tokengrid.outcome", "rolled_back");
         adapter.set(&step.target, step.from).await?;
         log.push(Event::RolledBack {
             step: step.clone(),

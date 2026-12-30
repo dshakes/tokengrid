@@ -149,6 +149,17 @@ flowchart TB
 Event log, hub and CRDs arrive with the stage that first needs them. Stage 0 is
 one binary with none of them.
 
+### What stands in for the planned pieces today
+
+| Planned | Today | Replace when |
+|---|---|---|
+| NATS JetStream event log | Hash-chained journal file per site | Two controllers must agree on order |
+| Hub server, gRPC streams | `place` writes one plan file per cluster; each site's `run` applies its own | Sites need plans pushed faster than a file sync |
+| Postgres | Capacity curves and plans as JSON files | Curves are shared between teams |
+| HiGHS solver | Greedy, cheapest per token first | Placement has constraints greedy gets wrong (anti-affinity, cluster-loss cover) |
+| Learned forecast | Seasonal-naive: the most seen at the same point of earlier periods | Backtests show misses a model would catch |
+| Wake on request | Wake on forecast only | A request-path signal exists (llm-d flow control queue depth) |
+
 ## Stages and gates
 
 | Stage | Delivers | Ships only if |
@@ -166,7 +177,11 @@ one binary with none of them.
 - Adapters are a maintenance load; each upstream release can break one.
 - Provider routes are verified in the lab against the stand-in providers' own metrics. Real providers expose none, and LiteLLM's Prometheus metrics are enterprise-only, so a usage and error reader for the gateway is still needed.
 - A gateway weight change restarts LiteLLM, because it reads its configuration at startup.
-- Buying advice uses observed history only. There is no forecast yet.
+- Buying advice uses observed history only, not the forecast.
+- The forecast cannot see a first-ever burst. The backtest reports it as a regression, and the gate then refuses to sleep that model.
+- Lowering a Kueue quota does not evict jobs already admitted, so a woken model can wait for a GPU a batch job still holds.
+- The Dynamo adapter is checked against a stand-in resource type with no operator behind it.
+- Changing an llm-d scorer weight restarts the endpoint picker.
 - Replay uses a flat capacity ceiling per GPU with no queueing; llm-d's simulator is the intended replacement.
 - The stage 0 Prometheus path is untested against a live cluster; label names vary.
 - "Agents choose what to measure next" has not been checked against prior art.

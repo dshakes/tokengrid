@@ -1,0 +1,28 @@
+{
+  "gpu_hours": 9.666666666666668,
+  "hours": {
+    "unallocated": 3.8333333333333357,
+    "cold_model": 1.4999999999999996,
+    "spare_replica": 1.8333333333333326,
+    "light_load": 0.08333333333333333,
+    "working": 2.4166666666666665
+  },
+  "tokens": 1551665.9906208622,
+  "slo_tokens": 1551665.9906208622,
+  "slo_tokens_per_gpu_hour": 160517.17144353746,
+  "by_gpu_type": {
+    "NVIDIA-A100-SXM4-40GB": 296088.2401566569,
+    "NVIDIA-L40S": 4861.499958104162
+  },
+  "cold_models": [
+    [
+      "lab/tail-b",
+      0.8333333333333334
+    ],
+    [
+      "lab/tail-a",
+      0.6666666666666666
+    ]
+  ],
+  "ttft_unknown_rows": 0
+}

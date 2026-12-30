@@ -4,9 +4,10 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use tokengrid::apply::Adapter as _;
 use tokengrid::apply::{Step, Verifier};
+use tokengrid::forecast::Forecast;
 use tokengrid::{
     Bucket, Report, Sample, advise, agent, analyse, apply, buy, curve, demo, drop_windows, gateway,
-    journal, k8s, mcp, prom, replay,
+    journal, k8s, mcp, place, prom, replay, trace,
 };
 
 /// Read-only audit of where reserved GPU-hours go and what they produce.
@@ -28,9 +29,10 @@ struct Cli {
     /// Spare capacity to keep above observed peak, as a fraction.
     #[arg(long, global = true, default_value_t = 0.2)]
     headroom: f64,
-    /// With `--advise`: let the capacity agent read the evidence, choose the headroom
-    /// and say what to measure next. Calls the Claude API; proposes only, never applies.
-    #[arg(long, global = true, requires = "advise")]
+    /// With `--advise` or `run`: let the capacity agent read the evidence, replay its
+    /// choice, pick the headroom and say what to measure next. Calls the Claude API. The
+    /// agent only proposes; with `run --approve` its checked proposal is then applied.
+    #[arg(long, global = true)]
     agent: bool,
     /// Hard ceiling on input plus output tokens for one agent run.
     #[arg(long, global = true, default_value_t = 150_000)]
@@ -56,6 +58,53 @@ struct Cli {
     /// Append what was proposed and done to this hash-chained file.
     #[arg(long, global = true)]
     journal: Option<PathBuf>,
+    /// Size on the demand expected over the next this many minutes instead of the
+    /// window's peak. A model with nothing expected sleeps; one asleep with demand
+    /// due is woken. Set it longer than a model takes to start.
+    #[arg(long, global = true)]
+    forecast_mins: Option<i64>,
+    /// With `--advise` and `--forecast-mins`: instead of advice, backtest the forecast
+    /// over the window, step by step as the controller would have run it. Exits 4 when
+    /// demand would have arrived that it did not size for.
+    #[arg(long, global = true, requires = "forecast_mins", requires = "advise")]
+    backtest: bool,
+    /// The period demand repeats on, in minutes: 1440 for a day, 10080 for a week.
+    #[arg(long, global = true, default_value_t = 1440)]
+    season_mins: i64,
+}
+
+/// What every command that changes the cluster needs.
+#[derive(clap::Args)]
+struct Act {
+    /// The only namespace this run may touch.
+    #[arg(long)]
+    namespace: String,
+    /// Prometheus used to verify the fleet after each change.
+    #[arg(long)]
+    prom: String,
+    /// First-token target in seconds; must be a vLLM histogram bucket bound.
+    #[arg(long, default_value = "1.0")]
+    ttft: String,
+    /// Share of requests that must meet the target after each change.
+    #[arg(long, default_value_t = 0.95)]
+    min_share: f64,
+    /// Seconds to wait after each change before verifying.
+    #[arg(long, default_value_t = 120)]
+    settle: u64,
+    /// Make the changes. Without this the run only prints its plan.
+    #[arg(long)]
+    approve: bool,
+}
+
+impl Act {
+    fn health(&self) -> PromHealth<'_> {
+        PromHealth {
+            url: &self.prom,
+            le: &self.ttft,
+            window: self.settle.max(60),
+            min_share: self.min_share,
+        }
+    }
 }
 
 fn window(s: &str) -> Result<(i64, i64), String> {
@@ -99,28 +148,100 @@ enum Source {
     /// Prints the plan and changes nothing unless `--approve` is given.
     Apply {
         advice: PathBuf,
-        /// The only namespace this run may touch.
-        #[arg(long)]
-        namespace: String,
-        /// Prometheus used to verify the fleet after each change.
-        #[arg(long)]
-        prom: String,
-        /// First-token target in seconds; must be a vLLM histogram bucket bound.
-        #[arg(long, default_value = "1.0")]
-        ttft: String,
-        /// Share of requests that must meet the target after each change.
-        #[arg(long, default_value_t = 0.95)]
-        min_share: f64,
-        /// Seconds to wait after each change before verifying.
-        #[arg(long, default_value_t = 120)]
-        settle: u64,
-        /// Apply the plan. Without this the run is a dry run.
-        #[arg(long)]
-        approve: bool,
+        #[command(flatten)]
+        act: Act,
         /// Give GPUs the plan leaves free to batch work: `<clusterqueue>/<flavor>=<gpu type>`
         /// sets that Kueue quota to the GPUs of that type not held by model servers. Repeatable.
         #[arg(long)]
         batch_quota: Vec<String>,
+        /// Name the workload for a model yourself: `<model>=<target>`, for anything that is
+        /// not a Deployment, such as `lab/hot=dgd/vllm/decode` for Dynamo. Repeatable.
+        #[arg(long)]
+        target: Vec<String>,
+    },
+    /// Set any target to a value with the same verify and rollback as `apply`:
+    /// `set epp/hot-epp/prefix-cache-scorer=4 dgd/vllm/decode=2`.
+    Set {
+        /// `<target>=<value>`. Targets are listed in `k8s.rs`.
+        #[arg(required = true)]
+        changes: Vec<String>,
+        #[command(flatten)]
+        act: Act,
+    },
+    /// Try values on one target under live traffic and keep the one with the lowest p95
+    /// time to first token. A value must beat the current one by 5% to replace it.
+    Tune {
+        target: String,
+        #[arg(long, value_delimiter = ',', required = true)]
+        values: Vec<i32>,
+        /// `PromQL` label matcher for the pods the target serves, such as `pod=~"hot-.*"`.
+        #[arg(long = "match", default_value = "")]
+        matcher: String,
+        #[command(flatten)]
+        act: Act,
+    },
+    /// The site controller: observe, advise and, with `--approve`, apply, on a loop.
+    /// Uses `--curves`, `--headroom`, `--forecast-mins` and `--journal`.
+    Run {
+        /// History to size on, in hours.
+        #[arg(long, default_value_t = 24.0)]
+        hours: f64,
+        /// Seconds between cycles.
+        #[arg(long, default_value_t = 300)]
+        interval: u64,
+        /// One cycle, then exit.
+        #[arg(long)]
+        once: bool,
+        /// A cycle that wants more changes than this only proposes them.
+        #[arg(long, default_value_t = 3)]
+        max_changes: usize,
+        /// As for `apply`.
+        #[arg(long)]
+        batch_quota: Vec<String>,
+        /// As for `apply`.
+        #[arg(long)]
+        target: Vec<String>,
+        #[command(flatten)]
+        act: Act,
+    },
+    /// Stage 5: place every measured model across clusters and GPU types, cheapest
+    /// per token first. Prints one advice file per cluster and the gateway weights.
+    Place {
+        /// As for `prom`: repeat with `name=URL` for several clusters.
+        #[arg(long, required = true)]
+        url: Vec<String>,
+        #[arg(long, default_value_t = 24.0)]
+        hours: f64,
+        #[arg(long, default_value = "1.0")]
+        ttft: String,
+        /// Prices file as for `--buy`; the reserved price is the cost of a GPU.
+        #[arg(long)]
+        prices: Option<PathBuf>,
+        /// Also write `<cluster>.json` advice files here, one for each cluster's `apply`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Ask a question about the fleet in plain words. The agent answers from the same
+    /// read-only evidence, within the `--agent-max-*` limits. Calls the Claude API.
+    Ask {
+        question: String,
+        /// As for `prom`.
+        #[arg(long, required = true)]
+        url: Vec<String>,
+        #[arg(long, default_value_t = 24.0)]
+        hours: f64,
+        #[arg(long, default_value = "1.0")]
+        ttft: String,
+    },
+    /// Guided first run: asks where things are, checks them, shows what is running
+    /// and prints the commands for your cluster. Changes nothing.
+    Start {
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        namespace: Option<String>,
+        #[arg(long)]
+        ttft: Option<String>,
     },
     /// Stage 4: split one model's traffic across routes (own GPUs, providers) from a
     /// routes file, cheapest first within limits. With `--gateway`, apply the weights
@@ -191,25 +312,33 @@ impl Verifier for PromHealth<'_> {
     }
 }
 
-/// Print the plan, or apply it when approved. Records both in the journal.
-#[allow(clippy::too_many_arguments)]
 async fn execute(
     steps: Vec<Step>,
     stale: &[String],
     cluster: &k8s::Deployments,
-    namespace: &str,
-    health: &PromHealth<'_>,
-    settle: u64,
+    act: &Act,
+    journal: Option<&std::path::Path>,
+) -> Result<bool> {
+    execute_as(steps, stale, cluster, act, act.approve, journal).await
+}
+
+/// Print the plan, or apply it when approved. Records both in the journal.
+async fn execute_as(
+    steps: Vec<Step>,
+    stale: &[String],
+    cluster: &k8s::Deployments,
+    act: &Act,
     approve: bool,
     journal: Option<&std::path::Path>,
 ) -> Result<bool> {
+    let (namespace, health) = (act.namespace.as_str(), act.health());
     let steps = apply::ordered(steps);
     let (out, ok) = if approve {
         let (log, ok) = apply::run(
             &steps,
             cluster,
-            health,
-            std::time::Duration::from_secs(settle),
+            &health,
+            std::time::Duration::from_secs(act.settle),
         )
         .await?;
         (
@@ -229,30 +358,58 @@ async fn execute(
     Ok(ok)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_apply(
-    advice: &std::path::Path,
-    namespace: &str,
-    health: &PromHealth<'_>,
-    settle: u64,
-    approve: bool,
+/// Turn advice into steps against the cluster. Also returns the models whose
+/// workload could not be found: the advice is stale for them.
+async fn plan(
+    advice: &advise::Advice,
+    cluster: &k8s::Deployments,
     batch_quota: &[String],
-    journal: Option<&std::path::Path>,
-) -> Result<bool> {
-    let body = std::fs::read_to_string(advice)
-        .with_context(|| format!("cannot read {}", advice.display()))?;
-    let advice: advise::Advice = serde_json::from_str(&body).context("not an advice file")?;
-    let cluster = k8s::Deployments::new(namespace).await?;
+    targets: &[String],
+) -> Result<(Vec<Step>, Vec<String>)> {
     let mut steps = Vec::new();
     let mut stale = Vec::new();
+    let mut asleep = std::collections::BTreeSet::new();
     for c in &advice.changes {
-        let Some(to) = c.proposed else { continue };
-        let mut target = None;
+        let mut target = targets
+            .iter()
+            .filter_map(|t| t.split_once('='))
+            .find(|(model, _)| *model == c.model)
+            .map(|(_, target)| target.to_owned());
+        let mut running = false;
         for pod in &c.pods {
-            target = cluster.owner_of(pod).await?;
-            if target.is_some() {
-                break;
+            if let Some(owner) = cluster.owner_of(pod).await? {
+                running = true;
+                target.get_or_insert(owner);
             }
+        }
+        // Its pods are gone, but the Deployment they belonged to may not be.
+        let mut current = c.current;
+        if !running {
+            let mut owner = target.clone();
+            for pod in &c.pods {
+                if owner.is_none() {
+                    owner = cluster.slept_owner(pod).await?;
+                }
+            }
+            // At zero replicas it is asleep, whatever the metrics say: they lag
+            // the cluster by a step or two after a change.
+            if let Some(owner) = owner
+                && (c.current == 0 || cluster.get(&owner).await? == 0)
+            {
+                target = Some(owner);
+                current = 0;
+                asleep.insert(c.model.as_str());
+            }
+        }
+        let due = c.forecast_tokens_per_sec.unwrap_or(c.peak_tokens_per_sec) > 0.0;
+        let to = match c.proposed {
+            // Asleep with demand due: wake it, measured or not.
+            _ if current == 0 && due => c.proposed.unwrap_or(1).max(1),
+            Some(to) => to,
+            None => continue,
+        };
+        if current == 0 && to == 0 {
+            continue;
         }
         // Every pod the plan named is gone: the plan is stale for this model.
         let Some(target) = target else {
@@ -262,7 +419,7 @@ async fn run_apply(
         steps.push(Step {
             target,
             model: c.model.clone(),
-            from: i32::try_from(c.current)?,
+            from: i32::try_from(current)?,
             to: i32::try_from(to)?,
         });
     }
@@ -281,10 +438,15 @@ async fn run_apply(
             .iter()
             .filter(|c| c.gpu_type == gpu_type)
             .map(|c| {
+                let held = if asleep.contains(c.model.as_str()) {
+                    0
+                } else {
+                    c.current
+                };
                 steps
                     .iter()
                     .find(|s| s.model == c.model)
-                    .map_or(c.current, |s| usize::try_from(s.to).unwrap_or(c.current))
+                    .map_or(held, |s| usize::try_from(s.to).unwrap_or(held))
             })
             .sum();
         let target = format!("clusterqueue/{target}");
@@ -295,37 +457,359 @@ async fn run_apply(
             target,
         });
     }
-    execute(
-        steps, &stale, &cluster, namespace, health, settle, approve, journal,
-    )
-    .await
+    Ok((steps, stale))
 }
 
+async fn run_apply(
+    advice: &advise::Advice,
+    act: &Act,
+    batch_quota: &[String],
+    targets: &[String],
+    journal: Option<&std::path::Path>,
+) -> Result<bool> {
+    let cluster = k8s::Deployments::new(&act.namespace).await?;
+    let (steps, stale) = plan(advice, &cluster, batch_quota, targets).await?;
+    execute(steps, &stale, &cluster, act, journal).await
+}
+
+async fn run_set(changes: &[String], act: &Act, journal: Option<&std::path::Path>) -> Result<bool> {
+    let cluster = k8s::Deployments::new(&act.namespace).await?;
+    let mut steps = Vec::new();
+    for change in changes {
+        let (target, value) = change
+            .split_once('=')
+            .context("expected <target>=<value>")?;
+        steps.push(Step {
+            from: cluster.get(target).await?,
+            to: value
+                .parse()
+                .with_context(|| format!("{value} is not a whole number"))?,
+            model: target.to_owned(),
+            target: target.to_owned(),
+        });
+    }
+    execute(steps, &[], &cluster, act, journal).await
+}
+
+/// p95 time to first token over the last `window` seconds; `None` with no traffic.
+async fn p95(url: &str, matcher: &str, window: u64) -> Result<Option<f64>> {
+    let query = format!(
+        "histogram_quantile(0.95, sum by (le) (rate(vllm:time_to_first_token_seconds_bucket{{{matcher}}}[{window}s])))"
+    );
+    Ok(prom::instant(url, &query)
+        .await?
+        .first()
+        .copied()
+        .filter(|v| v.is_finite()))
+}
+
+async fn run_tune(
+    target: &str,
+    values: &[i32],
+    matcher: &str,
+    act: &Act,
+    journal: Option<&std::path::Path>,
+) -> Result<bool> {
+    let cluster = k8s::Deployments::new(&act.namespace).await?;
+    let start = cluster.get(target).await?;
+    if !act.approve {
+        let out = serde_json::json!({ "dry_run": true, "target": target, "current": start, "would_try": values });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(true);
+    }
+    let window = act.settle.max(60);
+    let baseline = p95(&act.prom, matcher, window)
+        .await?
+        .context("no traffic to measure on: nothing was changed")?;
+    let mut best = (start, baseline);
+    let mut trials = vec![serde_json::json!({ "value": start, "p95_ttft": baseline })];
+    let mut ok = true;
+    let tried = async {
+        for v in values.iter().copied().filter(|v| *v != start) {
+            let _span = trace::span(
+                "tokengrid.tune.trial",
+                [opentelemetry::KeyValue::new(
+                    "tokengrid.value",
+                    i64::from(v),
+                )],
+            );
+            cluster.set(target, v).await?;
+            tokio::time::sleep(std::time::Duration::from_secs(act.settle)).await;
+            let healthy = act.health().healthy().await?;
+            let seen = p95(&act.prom, matcher, window).await?;
+            trials.push(serde_json::json!({ "value": v, "p95_ttft": seen, "healthy": healthy }));
+            if !healthy {
+                ok = false;
+                break;
+            }
+            if let Some(p) = seen.filter(|p| *p < best.1 * 0.95) {
+                best = (v, p);
+            }
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    // Whatever happened, never leave a trial value in place.
+    let keep = if ok && tried.is_ok() { best.0 } else { start };
+    cluster.set(target, keep).await?;
+    tried?;
+    let out = serde_json::json!({ "ok": ok, "target": target, "from": start, "kept": keep, "trials": trials });
+    if let Some(path) = journal {
+        journal::append(path, &out)?;
+    }
+    println!("{}", serde_json::to_string_pretty(&out)?);
+    Ok(ok)
+}
+
+/// The site controller. Returns only on `once`, or when a change could not be undone.
 #[allow(clippy::too_many_arguments)]
+async fn run_loop(
+    cli: &Cli,
+    hours: f64,
+    interval: u64,
+    once: bool,
+    max_changes: usize,
+    batch_quota: &[String],
+    targets: &[String],
+    act: &Act,
+) -> Result<bool> {
+    let cluster = k8s::Deployments::new(&act.namespace).await?;
+    let curves = cli
+        .curves
+        .as_deref()
+        .map(curve::load_dir)
+        .transpose()?
+        .unwrap_or_default();
+    let client = cli.agent.then(claude).transpose()?;
+    let mut acting = act.approve;
+    loop {
+        let cycle = trace::span("tokengrid.cycle", []);
+        let read = async {
+            let samples = prom::samples(std::slice::from_ref(&act.prom), hours, &act.ttft).await?;
+            let samples = drop_windows(samples, &cli.exclude_window);
+            let advice = match &client {
+                None => advise::advise_with(&samples, &curves, cli.headroom, forecast(cli)),
+                Some(client) => {
+                    let evidence = agent::Evidence {
+                        samples: &samples,
+                        curves: &curves,
+                        light: cli.light,
+                        forecast: forecast(cli),
+                    };
+                    let mut outcome = agent::run(client, &evidence, limits(cli)).await?;
+                    let advice = outcome.advice.take();
+                    if let Some(path) = cli.journal.as_deref() {
+                        journal::append(path, &serde_json::json!({ "agent": &outcome }))?;
+                    }
+                    eprintln!(
+                        "agent: {}",
+                        outcome
+                            .proposal
+                            .as_ref()
+                            .map_or(outcome.said.as_str(), |p| p.summary.as_str())
+                    );
+                    // No checked proposal, no change.
+                    advice.with_context(|| {
+                        format!("the agent made no proposal ({})", outcome.stopped)
+                    })?
+                }
+            };
+            plan(&advice, &cluster, batch_quota, targets).await
+        };
+        let mut ok = true;
+        match read.await {
+            // Nothing was changed, so the next cycle can simply try again.
+            Err(e) if !once => eprintln!("cycle skipped: {e:#}"),
+            Err(e) => return Err(e),
+            Ok((steps, stale)) => {
+                let steps = apply::ordered(steps);
+                if steps.is_empty() {
+                    eprintln!("nothing to change");
+                } else {
+                    let go = acting && steps.len() <= max_changes;
+                    if acting && !go {
+                        eprintln!(
+                            "{} changes exceed --max-changes {max_changes}: proposing only",
+                            steps.len()
+                        );
+                    }
+                    ok = execute_as(steps, &stale, &cluster, act, go, cli.journal.as_deref())
+                        .await?;
+                    if !ok {
+                        // A rollback means the advice was wrong; repeating it would flap.
+                        eprintln!("a change was rolled back: proposing only from here on");
+                        acting = false;
+                    }
+                }
+            }
+        }
+        if once {
+            return Ok(ok);
+        }
+        drop(cycle);
+        tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+    }
+}
+
+fn claude() -> Result<anthropic::Client> {
+    anthropic::Client::from_env()
+        .context("no Claude API credentials: run `ant auth login` or set ANTHROPIC_API_KEY")
+}
+
+fn limits(cli: &Cli) -> agent::Limits {
+    agent::Limits {
+        max_turns: cli.agent_max_turns,
+        max_total_tokens: cli.agent_max_tokens,
+    }
+}
+
+fn forecast(cli: &Cli) -> Option<Forecast> {
+    cli.forecast_mins.map(|m| Forecast {
+        horizon_secs: m * 60,
+        season_secs: cli.season_mins * 60,
+    })
+}
+
+fn run_place(
+    samples: &[Sample],
+    cli: &Cli,
+    prices: Option<&std::path::Path>,
+    out: Option<&std::path::Path>,
+) -> Result<()> {
+    let curves = cli
+        .curves
+        .as_deref()
+        .map(curve::load_dir)
+        .transpose()?
+        .unwrap_or_default();
+    let prices: std::collections::BTreeMap<String, buy::Price> = prices
+        .map(|p| read_json(p, "a prices file"))
+        .transpose()?
+        .unwrap_or_default();
+    let prices = prices
+        .into_iter()
+        .map(|(k, v)| (k, v.reserved_hourly))
+        .collect();
+    let placed = place::place(samples, &curves, &prices, cli.headroom, forecast(cli));
+    if let Some(dir) = out {
+        std::fs::create_dir_all(dir)?;
+        for (cluster, advice) in &placed.clusters {
+            let name = if cluster.is_empty() {
+                "cluster"
+            } else {
+                cluster
+            };
+            std::fs::write(
+                dir.join(format!("{name}.json")),
+                serde_json::to_string_pretty(advice)?,
+            )?;
+        }
+    }
+    println!("{}", serde_json::to_string_pretty(&placed)?);
+    Ok(())
+}
+
+/// Guided first run. Flags answer the questions; anything missing is asked for.
+async fn start(
+    url: Option<&str>,
+    namespace: Option<&str>,
+    ttft: Option<&str>,
+    curves: Option<&std::path::Path>,
+) -> Result<bool> {
+    let ask = |question: &str, default: &str| -> Result<String> {
+        eprint!("{question} [{default}]: ");
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        Ok(if line.trim().is_empty() {
+            default.to_owned()
+        } else {
+            line.trim().to_owned()
+        })
+    };
+    let url = match url {
+        Some(u) => u.to_owned(),
+        None => ask("Prometheus URL", "http://127.0.0.1:9090")?,
+    };
+    let namespace = match namespace {
+        Some(n) => n.to_owned(),
+        None => ask("Namespace your model servers run in (blank to skip)", "")?,
+    };
+    let ttft = match ttft {
+        Some(t) => t.to_owned(),
+        None => ask("First-token target in seconds", "1.0")?,
+    };
+    println!("\n1. Checking what Tokengrid needs\n");
+    if !doctor(
+        &url,
+        &ttft,
+        Some(namespace.as_str()).filter(|n| !n.is_empty()),
+    )
+    .await
+    {
+        println!("\nFix the FAIL lines, then run start again.");
+        return Ok(false);
+    }
+    println!("\n2. What is running (last hour)\n");
+    let samples = prom::samples(std::slice::from_ref(&url), 1.0, &ttft).await?;
+    let known = curves.map(curve::load_dir).transpose()?.unwrap_or_default();
+    let advice = advise::advise(&samples, &known, 0.2);
+    println!("  {:<28}{:<26}{:>5}  capacity", "model", "GPU type", "GPUs");
+    for c in &advice.changes {
+        let measured = c
+            .capacity_tokens_per_sec
+            .map_or("not measured".to_owned(), |v| {
+                format!("{v:.0} tokens/s per GPU")
+            });
+        println!(
+            "  {:<28}{:<26}{:>5}  {measured}",
+            c.model, c.gpu_type, c.current
+        );
+    }
+    let dir = curves.map_or("curves".to_owned(), |c| c.display().to_string());
+    println!("\n3. Your commands, in order\n");
+    println!("  # where the GPU-hours go\n  tokengrid prom --url {url} --hours 24 --ttft {ttft}\n");
+    for c in advice
+        .changes
+        .iter()
+        .filter(|c| c.capacity_tokens_per_sec.is_none())
+    {
+        let file = c.model.replace('/', "-");
+        println!(
+            "  # measure {} on {} (lab/sweep.sh shows the load test)\n  tokengrid curve <sweep dir> --model {} --gpu-type {} --ttft {ttft} > {dir}/{file}.json\n",
+            c.model, c.gpu_type, c.model, c.gpu_type
+        );
+    }
+    println!(
+        "  # proposed replica counts, then check them against a longer window\n  tokengrid --advise {dir} prom --url {url} --hours 24 --ttft {ttft} > advice.json\n  tokengrid --replay advice.json prom --url {url} --hours 168 --ttft {ttft}\n"
+    );
+    if namespace.is_empty() {
+        println!("  # to apply, run start again with --namespace");
+    } else {
+        println!(
+            "  # the plan, then the same with --approve to apply it\n  tokengrid apply advice.json --namespace {namespace} --prom {url} --ttft {ttft} --journal journal.jsonl\n\n  # or let it run: propose every five minutes, apply with --approve\n  tokengrid --curves {dir} --forecast-mins 30 --journal journal.jsonl run --namespace {namespace} --prom {url} --ttft {ttft}"
+        );
+    }
+    Ok(true)
+}
+
 async fn run_route(
     routes: &std::path::Path,
     demand_tpm: f64,
     headroom: f64,
     max_error_rate: f64,
-    gateway: Option<&str>,
-    namespace: Option<&str>,
-    health: Option<&PromHealth<'_>>,
-    settle: u64,
-    approve: bool,
+    gateway: Option<(&str, &Act)>,
     journal: Option<&std::path::Path>,
 ) -> Result<bool> {
-    let body = std::fs::read_to_string(routes)
-        .with_context(|| format!("cannot read {}", routes.display()))?;
-    let routes: Vec<gateway::Route> = serde_json::from_str(&body).context("not a routes file")?;
+    let routes: Vec<gateway::Route> = read_json(routes, "a routes file")?;
     let split = gateway::split(demand_tpm, &routes, headroom, max_error_rate);
-    let (Some(gateway), Some(namespace), Some(health)) = (gateway, namespace, health) else {
+    let Some((gateway, act)) = gateway else {
         println!("{}", serde_json::to_string_pretty(&split)?);
         return Ok(true);
     };
     if split.shares.iter().all(|s| s.weight == 0) {
         anyhow::bail!("no usable route: refusing to set every weight to zero");
     }
-    let cluster = k8s::Deployments::new(namespace).await?;
+    let cluster = k8s::Deployments::new(&act.namespace).await?;
     let mut steps = Vec::new();
     for share in &split.shares {
         let target = format!("gateway/{gateway}/{}", share.name);
@@ -336,17 +820,7 @@ async fn run_route(
             target,
         });
     }
-    execute(
-        steps,
-        &[],
-        &cluster,
-        namespace,
-        health,
-        settle,
-        approve,
-        journal,
-    )
-    .await
+    execute(steps, &[], &cluster, act, journal).await
 }
 
 /// One line per check; returns whether every required check passed.
@@ -426,14 +900,6 @@ async fn doctor(url: &str, ttft: &str, namespace: Option<&str>) -> bool {
         Ok(key),
         "run `ant auth login` or set ANTHROPIC_API_KEY",
     );
-    println!();
-    if ok {
-        println!(
-            "Ready. Next:\n  tokengrid prom --url {url} --hours 24          where the GPU-hours went\n  tokengrid curve <sweep dir> --model M --gpu-type T   measure capacity (see lab/sweep.sh)\n  tokengrid --advise <curves dir> prom --url {url}   proposed replica counts"
-        );
-    } else {
-        println!("Fix the FAIL lines, then run doctor again.");
-    }
     ok
 }
 
@@ -482,11 +948,55 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &std::path::Path, what: &str)
     serde_json::from_str(&body).with_context(|| format!("{} is not {what}", path.display()))
 }
 
-#[tokio::main(flavor = "current_thread")]
-#[allow(clippy::too_many_lines)]
-async fn main() -> Result<()> {
+impl Source {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Prom { .. } => "prom",
+            Self::Csv { .. } => "csv",
+            Self::Demo => "demo",
+            Self::Curve { .. } => "curve",
+            Self::Apply { .. } => "apply",
+            Self::Set { .. } => "set",
+            Self::Tune { .. } => "tune",
+            Self::Run { .. } => "run",
+            Self::Place { .. } => "place",
+            Self::Start { .. } => "start",
+            Self::Ask { .. } => "ask",
+            Self::Route { .. } => "route",
+            Self::Journal { .. } => "journal",
+            Self::Mcp { .. } => "mcp",
+            Self::Doctor { .. } => "doctor",
+        }
+    }
+}
+
+fn main() -> Result<std::process::ExitCode> {
     let cli = Cli::parse();
+    // Before the runtime: the trace exporter owns a blocking HTTP client.
+    let exporter = trace::init()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let code = runtime.block_on(async {
+        let _span = trace::span(format!("tokengrid {}", cli.source.name()), []);
+        let code = run(&cli).await;
+        trace::set(
+            "tokengrid.exit_code",
+            i64::from(*code.as_ref().unwrap_or(&1)),
+        );
+        code
+    });
+    drop(runtime);
+    exporter.flush();
+    Ok(std::process::ExitCode::from(code?))
+}
+
+/// Runs one command. The value is the process exit code: 2 a change was rolled
+/// back, 3 the agent made no proposal, 4 replay found a regression.
+#[allow(clippy::too_many_lines)]
+async fn run(cli: &Cli) -> Result<u8> {
     let journal = cli.journal.as_deref();
+    let code = |ok: bool, failed: u8| if ok { 0 } else { failed };
     let samples: Vec<Sample> = match &cli.source {
         Source::Curve {
             dir,
@@ -496,38 +1006,111 @@ async fn main() -> Result<()> {
         } => {
             let c = curve::fit(model, gpu_type, *ttft, curve::read_dir(dir)?);
             println!("{}", serde_json::to_string_pretty(&c)?);
-            return Ok(());
+            return Ok(0);
         }
         Source::Apply {
             advice,
-            namespace,
-            prom,
-            ttft,
-            min_share,
-            settle,
-            approve,
+            act,
             batch_quota,
+            target,
         } => {
-            let health = PromHealth {
-                url: prom,
-                le: ttft,
-                window: (*settle).max(60),
-                min_share: *min_share,
-            };
-            if !run_apply(
-                advice,
-                namespace,
-                &health,
-                *settle,
-                *approve,
+            let advice = read_json(advice, "an advice file")?;
+            return Ok(code(
+                run_apply(&advice, act, batch_quota, target, journal).await?,
+                2,
+            ));
+        }
+        Source::Set { changes, act } => return Ok(code(run_set(changes, act, journal).await?, 2)),
+        Source::Tune {
+            target,
+            values,
+            matcher,
+            act,
+        } => {
+            return Ok(code(
+                run_tune(target, values, matcher, act, journal).await?,
+                2,
+            ));
+        }
+        Source::Run {
+            hours,
+            interval,
+            once,
+            max_changes,
+            batch_quota,
+            target,
+            act,
+        } => {
+            let ok = run_loop(
+                cli,
+                *hours,
+                *interval,
+                *once,
+                *max_changes,
                 batch_quota,
-                journal,
+                target,
+                act,
             )
-            .await?
-            {
-                std::process::exit(2);
+            .await?;
+            return Ok(code(ok, 2));
+        }
+        Source::Place {
+            url,
+            hours,
+            ttft,
+            prices,
+            out,
+        } => {
+            let samples =
+                drop_windows(prom::samples(url, *hours, ttft).await?, &cli.exclude_window);
+            run_place(&samples, cli, prices.as_deref(), out.as_deref())?;
+            return Ok(0);
+        }
+        Source::Ask {
+            question,
+            url,
+            hours,
+            ttft,
+        } => {
+            let samples =
+                drop_windows(prom::samples(url, *hours, ttft).await?, &cli.exclude_window);
+            let curves = cli
+                .curves
+                .as_deref()
+                .map(curve::load_dir)
+                .transpose()?
+                .unwrap_or_default();
+            let evidence = agent::Evidence {
+                samples: &samples,
+                curves: &curves,
+                light: cli.light,
+                forecast: forecast(cli),
+            };
+            let answer = agent::ask(&claude()?, &evidence, question, limits(cli)).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&answer)?);
+            } else {
+                println!("{}", answer.text);
+                eprintln!(
+                    "\n({} turns, {} tokens, stopped: {})",
+                    answer.turns, answer.tokens_used, answer.stopped
+                );
             }
-            return Ok(());
+            return Ok(code(!answer.text.is_empty(), 3));
+        }
+        Source::Start {
+            url,
+            namespace,
+            ttft,
+        } => {
+            let ok = start(
+                url.as_deref(),
+                namespace.as_deref(),
+                ttft.as_deref(),
+                cli.curves.as_deref(),
+            )
+            .await?;
+            return Ok(code(ok, 1));
         }
         Source::Route {
             routes,
@@ -541,43 +1124,47 @@ async fn main() -> Result<()> {
             settle,
             approve,
         } => {
-            let health = prom.as_deref().map(|url| PromHealth {
-                url,
-                le: ttft,
-                window: (*settle).max(60),
-                min_share: *min_share,
-            });
+            let act = namespace
+                .clone()
+                .zip(prom.clone())
+                .map(|(namespace, prom)| Act {
+                    namespace,
+                    prom,
+                    ttft: ttft.clone(),
+                    min_share: *min_share,
+                    settle: *settle,
+                    approve: *approve,
+                });
             let ok = run_route(
                 routes,
                 *demand_tpm,
                 cli.headroom,
                 *max_error_rate,
-                gateway.as_deref(),
-                namespace.as_deref(),
-                health.as_ref(),
-                *settle,
-                *approve,
+                gateway.as_deref().zip(act.as_ref()),
                 journal,
             )
             .await?;
-            if !ok {
-                std::process::exit(2);
-            }
-            return Ok(());
+            return Ok(code(ok, 2));
         }
         Source::Journal { path } => {
             println!("{} entries, chain intact", journal::verify(path)?);
-            return Ok(());
+            return Ok(0);
         }
         Source::Doctor {
             url,
             ttft,
             namespace,
         } => {
-            if !doctor(url, ttft, namespace.as_deref()).await {
-                std::process::exit(1);
-            }
-            return Ok(());
+            let ok = doctor(url, ttft, namespace.as_deref()).await;
+            println!(
+                "\n{}",
+                if ok {
+                    "Ready. Run `tokengrid start` for the commands that fit this cluster."
+                } else {
+                    "Fix the FAIL lines, then run doctor again."
+                }
+            );
+            return Ok(code(ok, 1));
         }
         Source::Prom { url, hours, ttft } => prom::samples(url, *hours, ttft).await?,
         Source::Mcp { url, ttft, curves } => {
@@ -586,7 +1173,8 @@ async fn main() -> Result<()> {
                 ttft: ttft.clone(),
                 curves: curves.clone(),
             };
-            return mcp::serve(server).await;
+            mcp::serve(server).await?;
+            return Ok(0);
         }
         Source::Csv { path } => csv::Reader::from_path(path)
             .with_context(|| format!("cannot open {}", path.display()))?
@@ -605,10 +1193,7 @@ async fn main() -> Result<()> {
             &read_json::<advise::Advice>(path, "an advice file")?,
         );
         println!("{}", serde_json::to_string_pretty(&r)?);
-        if r.regressions > 0 {
-            std::process::exit(4);
-        }
-        return Ok(());
+        return Ok(code(r.regressions == 0, 4));
     }
     if let Some(path) = &cli.buy {
         let curves = cli
@@ -619,38 +1204,41 @@ async fn main() -> Result<()> {
             .unwrap_or_default();
         let b = buy::buy(&samples, &curves, &read_json(path, "a prices file")?);
         println!("{}", serde_json::to_string_pretty(&b)?);
-        return Ok(());
+        return Ok(0);
     }
     if let Some(dir) = &cli.advise {
         let curves = curve::load_dir(dir)?;
+        if let Some(f) = forecast(cli).filter(|_| cli.backtest) {
+            let r = replay::backtest(&samples, &curves, cli.headroom, f);
+            println!("{}", serde_json::to_string_pretty(&r)?);
+            return Ok(code(r.regressions == 0, 4));
+        }
         if cli.agent {
-            let client = anthropic::Client::from_env().context(
-                "no Claude API credentials: run `ant auth login` or set ANTHROPIC_API_KEY",
-            )?;
+            let client = claude()?;
             let evidence = agent::Evidence {
                 samples: &samples,
                 curves: &curves,
                 light: cli.light,
+                forecast: forecast(cli),
             };
-            let limits = agent::Limits {
-                max_turns: cli.agent_max_turns,
-                max_total_tokens: cli.agent_max_tokens,
-            };
+            let limits = limits(cli);
             let outcome = agent::run(&client, &evidence, limits).await?;
             if let Some(path) = journal {
                 journal::append(path, &serde_json::json!({ "agent": &outcome }))?;
             }
             println!("{}", serde_json::to_string_pretty(&outcome)?);
-            if outcome.proposal.is_none() {
-                std::process::exit(3);
-            }
-            return Ok(());
+            return Ok(code(outcome.proposal.is_some(), 3));
         }
         println!(
             "{}",
-            serde_json::to_string_pretty(&advise::advise(&samples, &curves, cli.headroom))?
+            serde_json::to_string_pretty(&advise::advise_with(
+                &samples,
+                &curves,
+                cli.headroom,
+                forecast(cli)
+            ))?
         );
-        return Ok(());
+        return Ok(0);
     }
     let report = analyse(&samples, cli.light);
     if cli.json {
@@ -658,5 +1246,5 @@ async fn main() -> Result<()> {
     } else {
         show(&report);
     }
-    Ok(())
+    Ok(0)
 }

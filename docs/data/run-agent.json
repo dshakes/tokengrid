@@ -1,0 +1,88 @@
+{
+  "ok": true,
+  "namespace": "lab",
+  "events": [
+    {
+      "event": "proposed",
+      "step": {
+        "target": "hot",
+        "model": "lab/hot",
+        "from": 3,
+        "to": 2
+      }
+    },
+    {
+      "event": "applied",
+      "step": {
+        "target": "hot",
+        "model": "lab/hot",
+        "from": 3,
+        "to": 2
+      }
+    },
+    {
+      "event": "verified",
+      "step": {
+        "target": "hot",
+        "model": "lab/hot",
+        "from": 3,
+        "to": 2
+      }
+    },
+    {
+      "event": "proposed",
+      "step": {
+        "target": "tail-b",
+        "model": "lab/tail-b",
+        "from": 1,
+        "to": 0
+      }
+    },
+    {
+      "event": "applied",
+      "step": {
+        "target": "tail-b",
+        "model": "lab/tail-b",
+        "from": 1,
+        "to": 0
+      }
+    },
+    {
+      "event": "verified",
+      "step": {
+        "target": "tail-b",
+        "model": "lab/tail-b",
+        "from": 1,
+        "to": 0
+      }
+    },
+    {
+      "event": "proposed",
+      "step": {
+        "target": "clusterqueue/batch/a100",
+        "model": "batch",
+        "from": 0,
+        "to": 2
+      }
+    },
+    {
+      "event": "applied",
+      "step": {
+        "target": "clusterqueue/batch/a100",
+        "model": "batch",
+        "from": 0,
+        "to": 2
+      }
+    },
+    {
+      "event": "verified",
+      "step": {
+        "target": "clusterqueue/batch/a100",
+        "model": "batch",
+        "from": 0,
+        "to": 2
+      }
+    }
+  ],
+  "stale": []
+}

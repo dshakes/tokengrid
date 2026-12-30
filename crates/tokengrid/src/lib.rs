@@ -13,12 +13,15 @@ pub mod agent;
 pub mod apply;
 pub mod buy;
 pub mod curve;
+pub mod forecast;
 pub mod gateway;
 pub mod journal;
 pub mod k8s;
 pub mod mcp;
+pub mod place;
 pub mod prom;
 pub mod replay;
+pub mod trace;
 
 use std::collections::{BTreeMap, HashMap};
 

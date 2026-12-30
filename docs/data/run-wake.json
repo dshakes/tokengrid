@@ -1,0 +1,61 @@
+{
+  "ok": true,
+  "namespace": "lab",
+  "events": [
+    {
+      "event": "proposed",
+      "step": {
+        "target": "tail-a",
+        "model": "lab/tail-a",
+        "from": 0,
+        "to": 1
+      }
+    },
+    {
+      "event": "applied",
+      "step": {
+        "target": "tail-a",
+        "model": "lab/tail-a",
+        "from": 0,
+        "to": 1
+      }
+    },
+    {
+      "event": "verified",
+      "step": {
+        "target": "tail-a",
+        "model": "lab/tail-a",
+        "from": 0,
+        "to": 1
+      }
+    },
+    {
+      "event": "proposed",
+      "step": {
+        "target": "clusterqueue/batch/a100",
+        "model": "batch",
+        "from": 1,
+        "to": 2
+      }
+    },
+    {
+      "event": "applied",
+      "step": {
+        "target": "clusterqueue/batch/a100",
+        "model": "batch",
+        "from": 1,
+        "to": 2
+      }
+    },
+    {
+      "event": "verified",
+      "step": {
+        "target": "clusterqueue/batch/a100",
+        "model": "batch",
+        "from": 1,
+        "to": 2
+      }
+    }
+  ],
+  "stale": []
+}

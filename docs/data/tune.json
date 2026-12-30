@@ -1,0 +1,22 @@
+{
+  "ok": true,
+  "target": "epp/hot-epp/prefix-cache-scorer",
+  "from": 4,
+  "kept": 4,
+  "trials": [
+    {
+      "value": 4,
+      "p95_ttft": 0.2425
+    },
+    {
+      "value": 2,
+      "p95_ttft": 0.24250000000000002,
+      "healthy": true
+    },
+    {
+      "value": 6,
+      "p95_ttft": 0.2425,
+      "healthy": true
+    }
+  ]
+}

@@ -1,0 +1,141 @@
+{
+  "clusters": {
+    "east": {
+      "headroom": 0.2,
+      "changes": [
+        {
+          "model": "lab/hot",
+          "gpu_type": "NVIDIA-A100-SXM4-40GB",
+          "action": "scale_down",
+          "current": 3,
+          "pods": [
+            "hot-5fbf48bf8f-5f6x6",
+            "hot-5fbf48bf8f-hfw57",
+            "hot-5fbf48bf8f-w2bsd"
+          ],
+          "proposed": 2,
+          "peak_tokens_per_sec": 804.0027508385848,
+          "capacity_tokens_per_sec": 487.3076506251616
+        },
+        {
+          "model": "lab/mid",
+          "gpu_type": "NVIDIA-L40S",
+          "action": "keep",
+          "current": 1,
+          "pods": [
+            "mid-8c55dc94b-mtl6r"
+          ],
+          "proposed": 1,
+          "peak_tokens_per_sec": 12.87719298245614,
+          "capacity_tokens_per_sec": 216.5140043719735
+        },
+        {
+          "model": "lab/tail-a",
+          "gpu_type": "NVIDIA-L40S",
+          "action": "unmeasured",
+          "current": 1,
+          "pods": [
+            "tail-a-7b6944f596-jnn4g"
+          ],
+          "proposed": null,
+          "peak_tokens_per_sec": 0.8561343429168918,
+          "capacity_tokens_per_sec": null
+        },
+        {
+          "model": "lab/tail-b",
+          "gpu_type": "NVIDIA-A100-SXM4-40GB",
+          "action": "sleep",
+          "current": 1,
+          "pods": [
+            "tail-b-b47b8d4cc-hdwf8"
+          ],
+          "proposed": 0,
+          "peak_tokens_per_sec": 0.0,
+          "capacity_tokens_per_sec": 452.8943289196532
+        }
+      ],
+      "gpus_freed": 2,
+      "gpus": {
+        "NVIDIA-A100-SXM4-40GB": 4,
+        "NVIDIA-L40S": 4
+      }
+    },
+    "west": {
+      "headroom": 0.2,
+      "changes": [
+        {
+          "model": "lab/hot",
+          "gpu_type": "NVIDIA-A100-SXM4-40GB",
+          "action": "scale_down",
+          "current": 3,
+          "pods": [
+            "hot-5fbf48bf8f-5f6x6",
+            "hot-5fbf48bf8f-hfw57",
+            "hot-5fbf48bf8f-w2bsd"
+          ],
+          "proposed": 0,
+          "peak_tokens_per_sec": 804.0027508385848,
+          "capacity_tokens_per_sec": 487.3076506251616
+        },
+        {
+          "model": "lab/mid",
+          "gpu_type": "NVIDIA-L40S",
+          "action": "scale_down",
+          "current": 1,
+          "pods": [
+            "mid-8c55dc94b-mtl6r"
+          ],
+          "proposed": 0,
+          "peak_tokens_per_sec": 12.87719298245614,
+          "capacity_tokens_per_sec": 216.5140043719735
+        },
+        {
+          "model": "lab/tail-a",
+          "gpu_type": "NVIDIA-L40S",
+          "action": "unmeasured",
+          "current": 1,
+          "pods": [
+            "tail-a-7b6944f596-jnn4g"
+          ],
+          "proposed": null,
+          "peak_tokens_per_sec": 0.8561343429168918,
+          "capacity_tokens_per_sec": null
+        },
+        {
+          "model": "lab/tail-b",
+          "gpu_type": "NVIDIA-A100-SXM4-40GB",
+          "action": "sleep",
+          "current": 1,
+          "pods": [
+            "tail-b-b47b8d4cc-hdwf8"
+          ],
+          "proposed": 0,
+          "peak_tokens_per_sec": 0.0,
+          "capacity_tokens_per_sec": 452.8943289196532
+        }
+      ],
+      "gpus_freed": 5,
+      "gpus": {
+        "NVIDIA-A100-SXM4-40GB": 4,
+        "NVIDIA-L40S": 4
+      }
+    }
+  },
+  "weights": {
+    "lab/hot": {
+      "east": 100,
+      "west": 0
+    },
+    "lab/mid": {
+      "east": 100,
+      "west": 0
+    },
+    "lab/tail-b": {
+      "east": 0,
+      "west": 0
+    }
+  },
+  "unplaced": {},
+  "hourly_cost_now": 12.8,
+  "hourly_cost_placed": 4.8
+}

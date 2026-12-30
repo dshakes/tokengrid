@@ -26,7 +26,7 @@ kubectl -n kueue-system wait deploy/kueue-controller-manager --for=condition=ava
 
 # "Available" comes a moment before the webhook answers, so retry.
 n=0
-until kubectl apply -f prometheus.yaml -f fleet.yaml -f kueue.yaml -f gateway.yaml; do
+until kubectl apply -f prometheus.yaml -f fleet.yaml -f kueue.yaml -f gateway.yaml -f dynamo.yaml; do
   n=$((n + 1)); [ "$n" -lt 24 ] || { echo "Kueue webhook never answered" >&2; exit 1; }
   sleep 5
 done

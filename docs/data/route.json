@@ -1,0 +1,16 @@
+{
+  "shares": [
+    {
+      "name": "provider-a",
+      "weight": 100,
+      "tokens_per_min": 2400.0
+    },
+    {
+      "name": "provider-b",
+      "weight": 0,
+      "tokens_per_min": 0.0
+    }
+  ],
+  "unserved_tokens_per_min": 0.0,
+  "hourly_cost": 0.144
+}

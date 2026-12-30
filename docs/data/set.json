@@ -1,0 +1,61 @@
+{
+ "ok": true,
+ "namespace": "lab",
+ "events": [
+  {
+   "event": "proposed",
+   "step": {
+    "target": "dgd/vllm/decode",
+    "model": "dgd/vllm/decode",
+    "from": 1,
+    "to": 2
+   }
+  },
+  {
+   "event": "applied",
+   "step": {
+    "target": "dgd/vllm/decode",
+    "model": "dgd/vllm/decode",
+    "from": 1,
+    "to": 2
+   }
+  },
+  {
+   "event": "verified",
+   "step": {
+    "target": "dgd/vllm/decode",
+    "model": "dgd/vllm/decode",
+    "from": 1,
+    "to": 2
+   }
+  },
+  {
+   "event": "proposed",
+   "step": {
+    "target": "epp/hot-epp/prefix-cache-scorer",
+    "model": "epp/hot-epp/prefix-cache-scorer",
+    "from": 3,
+    "to": 4
+   }
+  },
+  {
+   "event": "applied",
+   "step": {
+    "target": "epp/hot-epp/prefix-cache-scorer",
+    "model": "epp/hot-epp/prefix-cache-scorer",
+    "from": 3,
+    "to": 4
+   }
+  },
+  {
+   "event": "verified",
+   "step": {
+    "target": "epp/hot-epp/prefix-cache-scorer",
+    "model": "epp/hot-epp/prefix-cache-scorer",
+    "from": 3,
+    "to": 4
+   }
+  }
+ ],
+ "stale": []
+}

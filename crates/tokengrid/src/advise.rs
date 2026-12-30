@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 
 use crate::curve::Curve;
+use crate::forecast::Forecast;
 use crate::{STEP_SECS, Sample};
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +20,8 @@ pub enum Action {
     ScaleDown,
     Keep,
     ScaleUp,
+    /// Asleep, and demand is expected: start it before the demand arrives.
+    Wake,
     /// No capacity curve for this model on this GPU type.
     Unmeasured,
     /// The curve never met the latency target on this GPU type.
@@ -32,12 +35,16 @@ pub struct Change {
     pub action: Action,
     /// GPUs held at the latest observed step.
     pub current: usize,
-    /// Pods holding those GPUs; stage 3 resolves the workload from these.
+    /// Pods holding those GPUs, or the last ones that did when the model is
+    /// asleep; stage 3 resolves the workload from these.
     pub pods: Vec<String>,
     /// GPUs needed for peak demand plus headroom. `None` when not computable.
     pub proposed: Option<usize>,
     /// Peak output tokens per second over any five-minute step.
     pub peak_tokens_per_sec: f64,
+    /// Tokens per second expected over the forecast horizon; sizing uses this when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast_tokens_per_sec: Option<f64>,
     /// Measured output tokens per second per GPU at the latency target.
     pub capacity_tokens_per_sec: Option<f64>,
 }
@@ -57,7 +64,23 @@ pub struct Advice {
 /// per replica. Moving a model between GPU types needs the stage 3 solver.
 #[must_use]
 pub fn advise(samples: &[Sample], curves: &[Curve], headroom: f64) -> Advice {
+    advise_with(samples, curves, headroom, None)
+}
+
+/// As [`advise`], sizing on the forecast for the next horizon instead of the
+/// window's peak. A model with nothing expected is a sleep candidate; a model
+/// that is asleep with demand expected is woken, to one replica when unmeasured.
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn advise_with(
+    samples: &[Sample],
+    curves: &[Curve],
+    headroom: f64,
+    forecast: Option<Forecast>,
+) -> Advice {
     let latest = samples.iter().map(|s| s.ts).max().unwrap_or(0);
+    let first = samples.iter().map(|s| s.ts).min().unwrap_or(0);
+    let mut last_pods: BTreeMap<(&str, &str), (i64, BTreeSet<&str>)> = BTreeMap::new();
     let mut tokens: BTreeMap<(&str, &str), HashMap<i64, f64>> = BTreeMap::new();
     let mut gpus_now: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
     let mut pods_now: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
@@ -68,6 +91,13 @@ pub fn advise(samples: &[Sample], curves: &[Curve], headroom: f64) -> Advice {
         if s.ts == latest {
             held.insert(s.gpu.as_str());
             pods_now.entry(key).or_default().insert(s.pod.as_str());
+        }
+        let last = last_pods.entry(key).or_default();
+        if s.ts > last.0 {
+            *last = (s.ts, BTreeSet::new());
+        }
+        if s.ts == last.0 {
+            last.1.insert(s.pod.as_str());
         }
     }
     let capacity: HashMap<(&str, &str), Option<f64>> = curves
@@ -86,15 +116,22 @@ pub fn advise(samples: &[Sample], curves: &[Curve], headroom: f64) -> Advice {
         let current = gpus_now.get(key).map_or(0, BTreeSet::len);
         let peak = by_step.values().copied().fold(0.0, f64::max) / STEP_SECS as f64;
         let cap = capacity.get(key).copied();
+        #[allow(clippy::cast_precision_loss)]
+        let expected = forecast
+            .and_then(|f| f.peak(by_step, first, latest))
+            .map(|p| p / STEP_SECS as f64);
+        let demand = expected.unwrap_or(peak);
         let (action, proposed) = match cap {
-            _ if peak <= 0.0 => (Action::Sleep, Some(0)),
+            _ if demand <= 0.0 => (Action::Sleep, Some(0)),
+            None | Some(None) if current == 0 => (Action::Wake, Some(1)),
             None => (Action::Unmeasured, None),
             Some(None) => (Action::CannotMeetTarget, None),
             Some(Some(c)) if c <= 0.0 => (Action::CannotMeetTarget, None),
             Some(Some(c)) => {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let need = ((peak * (1.0 + headroom) / c).ceil() as usize).max(1);
+                let need = ((demand * (1.0 + headroom) / c).ceil() as usize).max(1);
                 let action = match need.cmp(&current) {
+                    _ if current == 0 => Action::Wake,
                     std::cmp::Ordering::Less => Action::ScaleDown,
                     std::cmp::Ordering::Equal => Action::Keep,
                     std::cmp::Ordering::Greater => Action::ScaleUp,
@@ -111,14 +148,15 @@ pub fn advise(samples: &[Sample], curves: &[Curve], headroom: f64) -> Advice {
             gpu_type: key.1.to_owned(),
             action,
             current,
-            pods: pods_now
+            pods: last_pods
                 .get(key)
                 .into_iter()
-                .flatten()
+                .flat_map(|(_, pods)| pods)
                 .map(|p| (*p).to_owned())
                 .collect(),
             proposed,
             peak_tokens_per_sec: peak,
+            forecast_tokens_per_sec: expected,
             capacity_tokens_per_sec: cap.flatten(),
         });
     }
@@ -217,6 +255,39 @@ mod tests {
         let c = find(&a, "m");
         assert_eq!((c.proposed, &c.action), (Some(2), &Action::ScaleUp));
         assert_eq!(a.gpus_freed, -1);
+    }
+
+    #[test]
+    fn a_model_with_a_burst_due_sleeps_until_just_before_it() {
+        const F: Forecast = Forecast {
+            horizon_secs: 600,
+            season_secs: 3600,
+        };
+        // One GPU, hourly burst at 600 s. No curve: the model is unmeasured.
+        let run = |until: i64, asleep_from: i64| -> Vec<Sample> {
+            (0..=until / 300)
+                .map(|k| k * 300)
+                .filter(|ts| *ts < asleep_from)
+                .map(|ts| sample(ts, "g0", "tail", if ts % 3600 == 600 { 900.0 } else { 0.0 }))
+                // Another model keeps the clock moving while this one is asleep.
+                .chain((0..=until / 300).map(|k| sample(k * 300, "g1", "other", 1.0)))
+                .collect()
+        };
+        // Mid-season, nothing due in ten minutes: sleep.
+        let a = advise_with(&run(5400, i64::MAX), &[], 0.2, Some(F));
+        assert_eq!(find(&a, "tail").action, Action::Sleep);
+        // Asleep since 5700; at 3900 + 3600 - 600 the burst is due: wake to one replica.
+        let a = advise_with(&run(7200, 5700), &[], 0.2, Some(F));
+        let c = find(&a, "tail");
+        assert_eq!(
+            (&c.action, c.current, c.proposed),
+            (&Action::Wake, 0, Some(1))
+        );
+        assert_eq!(
+            c.pods,
+            vec!["tail-g0"],
+            "the last pods seen name the workload"
+        );
     }
 
     #[test]

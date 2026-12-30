@@ -1,0 +1,35 @@
+
+1. Checking what Tokengrid needs
+
+[ok  ] Prometheus answers
+[ok  ] GPU metrics (NVIDIA DCGM exporter)
+[ok  ] model server metrics (vLLM)
+[ok  ] first-token histogram has a 1.0s bucket
+[ok  ] can read Deployments in namespace lab (needed for apply)
+[ok  ] Claude API credentials in the environment (needed for --agent)
+
+2. What is running (last hour)
+
+  model                       GPU type                   GPUs  capacity
+  lab/hot                     NVIDIA-A100-SXM4-40GB         3  487 tokens/s per GPU
+  lab/mid                     NVIDIA-L40S                   1  217 tokens/s per GPU
+  lab/tail-a                  NVIDIA-L40S                   1  not measured
+  lab/tail-b                  NVIDIA-A100-SXM4-40GB         1  453 tokens/s per GPU
+
+3. Your commands, in order
+
+  # where the GPU-hours go
+  tokengrid prom --url http://127.0.0.1:19090 --hours 24 --ttft 1.0
+
+  # measure lab/tail-a on NVIDIA-L40S (lab/sweep.sh shows the load test)
+  tokengrid curve <sweep dir> --model lab/tail-a --gpu-type NVIDIA-L40S --ttft 1.0 > lab/.cache/curves/lab-tail-a.json
+
+  # proposed replica counts, then check them against a longer window
+  tokengrid --advise lab/.cache/curves prom --url http://127.0.0.1:19090 --hours 24 --ttft 1.0 > advice.json
+  tokengrid --replay advice.json prom --url http://127.0.0.1:19090 --hours 168 --ttft 1.0
+
+  # the plan, then the same with --approve to apply it
+  tokengrid apply advice.json --namespace lab --prom http://127.0.0.1:19090 --ttft 1.0 --journal journal.jsonl
+
+  # or let it run: propose every five minutes, apply with --approve
+  tokengrid --curves lab/.cache/curves --forecast-mins 30 --journal journal.jsonl run --namespace lab --prom http://127.0.0.1:19090 --ttft 1.0

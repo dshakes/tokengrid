@@ -3,149 +3,401 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tokengrid: a decision plane for LLM inference</title>
-<meta name="claude:search" content="Diagram-led design for an open-source decision plane for LLM inference: one measured model of capacity, quality and cost that plans what runs where across reserved GPUs and providers, and drives llm-d, Kueue, Dynamo and gateways through adapters without sitting in the request path. Covers architecture, event flow, llm-d integration on EKS, agent loop, observability, high availability, adapters, technology stack and build stages. Also describable as an architecture overview, system design or technical brief for an AI-native inference control plane.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<title>Tokengrid: the decision plane for LLM inference</title>
+<meta name="description" content="Tokengrid measures your GPU fleet, decides what runs where, and drives llm-d, Kueue, Dynamo and your gateway to do it. An agent runs the loop; requests never pass through it. Open source.">
+<meta property="og:title" content="Tokengrid: the decision plane for LLM inference">
+<meta property="og:description" content="Measures your GPU fleet, decides what runs where, and drives the systems you already run. Never in the request path.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://dshakes.github.io/tokengrid/">
+<meta property="og:image" content="https://dshakes.github.io/tokengrid/assets/social.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="dark light">
 <style>
-/* Layout idea: a five-page memo in one column; each page opens with a one-line claim, then evidence, then one diagram. */
-:root{
-  --bg:#f4f6f5; --panel:#ffffff; --ink:#13202b; --muted:#56646f; --line:#c9d2d6;
-  --accent:#0a6e6a; --accent-soft:#d5ece9; --signal:#a35708; --signal-soft:#f6dfc0; --strong:#dde4e7;
-  --display:"Archivo","Helvetica Neue",Arial,sans-serif;
-  --body:"IBM Plex Sans","Segoe UI",system-ui,sans-serif;
-  --mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
-}
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    color-scheme:dark;
-    --bg:#0e1519; --panel:#162027; --ink:#e6edf0; --muted:#97a6b0; --line:#2f3e47;
-    --accent:#4cc9bf; --accent-soft:#12403d; --signal:#f0a54a; --signal-soft:#4a3413; --strong:#26343d;
-  }
-}
-:root[data-theme="dark"]{
-  color-scheme:dark;
-  --bg:#0e1519; --panel:#162027; --ink:#e6edf0; --muted:#97a6b0; --line:#2f3e47;
-  --accent:#4cc9bf; --accent-soft:#12403d; --signal:#f0a54a; --signal-soft:#4a3413; --strong:#26343d;
-}
+:root{--bg:#0A0D12;--panel:#121821;--panel2:#0E131A;--line:#27303C;--text:#F2F5F8;--mute:#8D99A6;--acc:#35E0A1;--acc2:#6AA8FF;--warn:#F5B84B;--bad:#FF7A7A;--dim:#1A222D;
+ --c-working:#35E0A1;--c-light:#2BB6C9;--c-spare:#6AA8FF;--c-cold:#F5B84B;--c-unalloc:#5A6675;
+ --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Helvetica,Arial,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+:root[data-theme=light]{--bg:#FFFFFF;--panel:#F4F6F9;--panel2:#FAFBFC;--line:#D9E0E8;--text:#0E1319;--mute:#5D6875;--acc:#089462;--acc2:#2463EB;--warn:#A86400;--bad:#C0362C;--dim:#E9EEF3;
+ --c-working:#089462;--c-light:#0E8496;--c-spare:#2463EB;--c-cold:#B26A00;--c-unalloc:#8792A0}
 *{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--body);font-size:17px;line-height:1.55}
-.wrap{max-width:1000px;margin:0 auto;padding:40px 20px 80px;display:flex;flex-direction:column;gap:56px}
-header.cover{display:flex;flex-direction:column;gap:14px;border-bottom:2px solid var(--ink);padding-bottom:28px}
-.kicker{font-family:var(--mono);font-size:13px;letter-spacing:.04em;color:var(--muted);text-transform:uppercase}
-h1{font-family:var(--display);font-weight:700;font-size:clamp(34px,6vw,56px);line-height:1.02;margin:0;letter-spacing:-.02em;text-wrap:balance}
-.lede{font-size:21px;line-height:1.4;max-width:62ch;margin:0}
-.meta{font-family:var(--mono);font-size:13px;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px 20px}
-section.page{display:flex;flex-direction:column;gap:22px}
-.pagehead{display:flex;align-items:baseline;gap:16px;border-bottom:1px solid var(--line);padding-bottom:10px}
-.pageno{font-family:var(--mono);font-size:13px;color:var(--accent);white-space:nowrap}
-h2{font-family:var(--display);font-weight:600;font-size:clamp(24px,3.6vw,32px);line-height:1.12;margin:0;letter-spacing:-.01em;text-wrap:balance}
-h3{font-family:var(--display);font-weight:600;font-size:19px;margin:0;text-wrap:balance}
-p{margin:0;max-width:68ch}
-.claim{font-size:19px;font-weight:500;max-width:66ch}
-ul,ol{margin:0;padding-left:22px;max-width:68ch;display:flex;flex-direction:column;gap:8px}
-a{color:var(--accent);text-underline-offset:2px}
-a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}
-.tile{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:16px;display:flex;flex-direction:column;gap:6px}
-.tile b{font-family:var(--display);font-weight:700;font-size:30px;line-height:1;font-variant-numeric:tabular-nums}
-.tile span{font-size:14.5px;line-height:1.4}
-.tile small{font-family:var(--mono);font-size:11.5px;color:var(--muted)}
-.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:22px}
-.cols>div{display:flex;flex-direction:column;gap:10px;min-width:0}
-figure{margin:0;display:flex;flex-direction:column;gap:10px}
-.scroll{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px}
-figcaption{font-size:14.5px;color:var(--muted);max-width:76ch}
-svg.d{display:block;width:100%;min-width:720px;height:auto}
-svg.d text{font-family:var(--mono);font-size:12px;fill:var(--ink)}
-svg.d .tt{font-weight:500;font-size:13px}
-svg.d .tm{fill:var(--muted)}
-svg.d .ta{fill:var(--accent);font-weight:500}
-svg.d .ts{fill:var(--signal);font-weight:500}
-svg.d .b{fill:var(--bg);stroke:var(--line);stroke-width:1.25}
-svg.d .bd{fill:none;stroke:var(--muted);stroke-width:1.25;stroke-dasharray:5 4}
-svg.d .ba{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.5}
-svg.d .fa{fill:var(--accent-soft)}
-svg.d .fs{fill:var(--signal-soft)}
-svg.d .fn{fill:var(--strong)}
-svg.d .ln{stroke:var(--ink);stroke-width:1.25;fill:none}
-svg.d .la{stroke:var(--accent);stroke-width:2;fill:none}
-svg.d .ld{stroke:var(--muted);stroke-width:1.25;fill:none;stroke-dasharray:5 4}
-svg.d .mk{fill:var(--ink)}
-svg.d .mka{fill:var(--accent)}
-.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:6px;background:var(--panel)}
-table{border-collapse:collapse;width:100%;min-width:680px;font-size:14.5px}
-th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:inherit}
+.wrap{max-width:1140px;margin:0 auto;padding:0 24px}
+nav{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;gap:22px;height:58px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:750;font-size:18px;letter-spacing:-.4px;text-decoration:none}
+.mark{display:grid;grid-template-columns:repeat(3,7px);gap:2px}.mark i{width:7px;height:7px;border-radius:2px;background:var(--line)}.mark i.a{background:var(--acc)}.mark i.b{background:var(--acc2)}
+nav a.l{color:var(--mute);text-decoration:none;font-size:14.5px}nav a.l:hover{color:var(--text)}
+nav .sp{flex:1}
+button,.btn{font:inherit;cursor:pointer;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--text);padding:8px 14px;text-decoration:none;display:inline-flex;align-items:center;gap:8px}
+button:hover,.btn:hover{border-color:var(--mute)}
+.btn.primary{background:var(--acc);border-color:var(--acc);color:#04130D;font-weight:650}
+:root[data-theme=light] .btn.primary{color:#fff}
+button:focus-visible,a:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--acc2);outline-offset:2px}
+h1{font-size:clamp(38px,5.4vw,64px);line-height:1.04;letter-spacing:-2px;margin:0 0 18px;font-weight:780}
+h2{font-size:clamp(26px,3vw,36px);letter-spacing:-1px;margin:0 0 8px;font-weight:720}
+h3{font-size:18px;margin:0 0 6px}
+.lede{font-size:19px;color:var(--mute);max-width:36em;margin:0 0 26px}
+.kick{font:600 12.5px var(--mono);letter-spacing:2px;color:var(--acc);text-transform:uppercase;margin-bottom:10px}
+section{padding:76px 0;border-bottom:1px solid var(--line)}
+.sub{color:var(--mute);max-width:46em;margin:0 0 28px}
+.hero{padding:70px 0 64px;border-bottom:1px solid var(--line)}
+.hero .wrap{display:grid;grid-template-columns:1.05fr .95fr;gap:48px;align-items:center}
+.cta{display:flex;gap:12px;flex-wrap:wrap}
+.note{font:13px/1.5 var(--mono);color:var(--mute)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{border:0;border-radius:0;background:transparent;color:var(--mute);padding:7px 13px;font-size:14px}
+.seg button[aria-pressed=true]{background:var(--dim);color:var(--text)}
+.gpus{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:6px 0 6px}
+.gpu{border-radius:12px;padding:12px 10px;min-height:72px;border:1px solid var(--line);background:var(--panel2);transition:background .35s,border-color .35s}
+.gpu b{display:block;font-size:14.5px}.gpu span{font:12px var(--mono);color:var(--mute)}
+.gpu.serving{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 13%,var(--panel2))}
+.gpu.cold{border-color:var(--warn);background:color-mix(in srgb,var(--warn) 12%,var(--panel2))}
+.gpu.batch{border-color:var(--acc2);background:color-mix(in srgb,var(--acc2) 14%,var(--panel2))}
+.gpu.free{border-style:dashed}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font:13px var(--mono);color:var(--mute)}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.two{display:grid;grid-template-columns:1.5fr 1fr;gap:20px;align-items:start}
+svg text{font-family:var(--sans)}
+.node{cursor:pointer}.node rect{transition:stroke .2s,fill .2s}
+.node:hover rect,.node.on rect{stroke:var(--acc)}
+.node.on rect{fill:color-mix(in srgb,var(--acc) 10%,var(--panel))}
+pre{margin:0;font:13px/1.55 var(--mono);white-space:pre-wrap;word-break:break-word}
+code{font-family:var(--mono);font-size:.9em}
+.code{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;position:relative}
+.code button{position:absolute;top:8px;right:8px;padding:3px 9px;font-size:12px}
+.code.copy pre{padding-right:56px}
+.tag{font:12px var(--mono);color:var(--mute);border:1px solid var(--line);border-radius:999px;padding:2px 9px;display:inline-block;margin:0 6px 6px 0}
+.tag.w{color:var(--acc);border-color:var(--acc)}
+.steps{display:grid;grid-template-columns:270px 1fr;gap:20px}
+.steps ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
+.steps li button{width:100%;text-align:left;display:flex;gap:10px;align-items:flex-start;background:transparent;border-color:transparent;padding:9px 10px}
+.steps li button[aria-current=true]{background:var(--panel);border-color:var(--line)}
+.steps li .n{font:600 12px var(--mono);color:var(--mute);border:1px solid var(--line);border-radius:999px;min-width:24px;height:24px;display:grid;place-items:center}
+.steps li button[aria-current=true] .n{color:var(--acc);border-color:var(--acc)}
+.steps li small{display:block;color:var(--mute);font-size:12.5px}
+.pane{min-height:340px}
+.bar{height:5px;background:var(--dim);border-radius:9px;overflow:hidden;margin:12px 0 0}.bar i{display:block;height:100%;background:var(--acc);width:0;transition:width .3s}
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
 tr:last-child td{border-bottom:0}
-th{font-family:var(--mono);font-size:12px;font-weight:500;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
-td.y{color:var(--accent);font-weight:600}
-td.p{color:var(--signal)}
-td.n{color:var(--muted)}
-tr.us td{background:var(--accent-soft)}
-tr.us td:first-child{font-weight:600}
-.steps{counter-reset:s;list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;max-width:none}
-.steps li{counter-increment:s;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:14px;font-size:14.5px;line-height:1.4;display:flex;flex-direction:column;gap:6px}
-.steps li::before{content:counter(s);font-family:var(--mono);font-size:13px;color:var(--accent)}
-.steps li b{font-family:var(--display);font-size:16px}
-.note{border-left:3px solid var(--signal);padding:4px 0 4px 14px;font-size:15.5px;color:var(--ink);max-width:70ch}
-.sources{font-size:14px;gap:6px;max-width:none}
-.sources li{overflow-wrap:anywhere}
-footer{font-family:var(--mono);font-size:12.5px;color:var(--muted);border-top:1px solid var(--line);padding-top:16px}
-@media (max-width:480px){body{font-size:16px}.lede{font-size:18.5px}.wrap{padding-top:28px;gap:44px}}
-
-
-:root{--s1:#257de0;--s2:#f47230;--s3:#00b894}
-@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--s1:#338ced;--s2:#e76624;--s3:#00a888}}
-:root[data-theme="dark"]{--s1:#338ced;--s2:#e76624;--s3:#00a888}
-svg.d .c1{fill:var(--s1)} svg.d .c2{fill:var(--s2)} svg.d .c3{fill:var(--s3)}
-svg.d .big{font-family:var(--display);font-size:26px;font-weight:700}
-svg.d .hatch{fill:url(#hatch)}
-.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--muted)}
-.legend i{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px}
-details{font-size:14.5px}summary{cursor:pointer;color:var(--accent)}
-:root{--s4:#f2a600}
-@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){--s4:#d28e05}}
-:root[data-theme="dark"]{--s4:#d28e05}
-svg.d .c4{fill:var(--s4)}
-td code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.82em;word-break:break-word}
-.meta a{color:inherit}
+th{font:600 12px var(--mono);color:var(--mute);letter-spacing:.6px;text-transform:uppercase}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+.ok{color:var(--acc)}.no{color:var(--mute)}.warn{color:var(--warn)}
+.stack{display:flex;height:44px;border-radius:10px;overflow:hidden;gap:2px}
+.stack div{min-width:2px;display:grid;place-items:center;font:600 13px var(--mono);color:#04130D;cursor:default}
+:root[data-theme=light] .stack div{color:#fff}
+#tip{position:fixed;pointer-events:none;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font:13px var(--mono);box-shadow:0 8px 24px rgba(0,0,0,.25);display:none;z-index:50;max-width:280px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+label{display:block;font:600 12px var(--mono);color:var(--mute);letter-spacing:.6px;text-transform:uppercase;margin:0 0 5px}
+input[type=text]{width:100%;font:14px var(--mono);padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:var(--panel2);color:var(--text)}
+.checks{display:flex;gap:14px;flex-wrap:wrap;margin:12px 0 0}.checks label{display:flex;gap:7px;align-items:center;text-transform:none;letter-spacing:0;font:14px var(--sans);color:var(--text);margin:0}
+.answer{font-size:15.5px}.answer p{margin:0 0 10px}.answer code{background:var(--dim);padding:1px 5px;border-radius:5px}.answer ul{padding-left:20px;margin:8px 0}
+.q{font-size:17px;font-weight:650;margin:0 0 10px}
+footer{padding:36px 0 60px;color:var(--mute);font-size:14px}
+@media (max-width:900px){.hero .wrap,.two,.steps,.grid2{grid-template-columns:1fr!important}.hero{padding-top:40px}nav a.l{display:none}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}html{scroll-behavior:auto}}
 </style>
 </head>
-<body><div class="wrap">
-<header class="cover">
-  <div class="kicker">Open source · pre-alpha · runs today in a simulated lab</div>
-  <h1>Tokengrid</h1>
-  <p class="lede">A decision plane for LLM inference. One measured model of capacity, quality and cost. It decides what runs where across reserved GPUs and providers, and drives llm-d, Kueue, Dynamo and gateways to carry it out. Requests never pass through it.</p>
-  <div class="meta"><span><a href="https://github.com/dshakes/tokengrid">github.com/dshakes/tokengrid</a></span><span>llm-d first</span><span>Apache-2.0</span></div>
-</header>
-<section class="page"><div class="pagehead"><h2>Try it in five steps</h2></div><figure><div class="scroll"><svg class="d" viewBox="0 0 960 136" role="img" aria-label="Five steps to try Tokengrid: start the lab, observe, measure, ask the agent, apply with approval."><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker><marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mka" d="M0,0 L10,5 L0,10 z"/></marker></defs><rect class="ba" x="20" y="20" width="172" height="96" rx="6"/><text class="ta" x="34" y="50" style="font-size:22px">1</text><text class="tt" x="34" y="78">Start the lab</text><text class="tm" x="34" y="98">no GPUs needed</text><path class="ln" d="M192,68 H205" marker-end="url(#a)"/><rect class="b" x="207" y="20" width="172" height="96" rx="6"/><text class="tm" x="221" y="50" style="font-size:22px">2</text><text class="tt" x="221" y="78">Observe</text><text class="tm" x="221" y="98">where GPU-hours go</text><path class="ln" d="M379,68 H392" marker-end="url(#a)"/><rect class="b" x="394" y="20" width="172" height="96" rx="6"/><text class="tm" x="408" y="50" style="font-size:22px">3</text><text class="tt" x="408" y="78">Measure</text><text class="tm" x="408" y="98">capacity per GPU type</text><path class="ln" d="M566,68 H579" marker-end="url(#a)"/><rect class="b" x="581" y="20" width="172" height="96" rx="6"/><text class="tm" x="595" y="50" style="font-size:22px">4</text><text class="tt" x="595" y="78">Ask the agent</text><text class="tm" x="595" y="98">a checked proposal</text><path class="ln" d="M753,68 H766" marker-end="url(#a)"/><rect class="b" x="768" y="20" width="172" height="96" rx="6"/><text class="tm" x="782" y="50" style="font-size:22px">5</text><text class="tt" x="782" y="78">Apply</text><text class="tm" x="782" y="98">verify · roll back</text></svg></div><figcaption>Everything runs on a laptop against a simulated cluster. Needs Docker, kind, kubectl, helm, Rust and uv.</figcaption></figure><div class="tablewrap"><table><thead><tr><th>Step</th><th>Run</th><th>You get</th></tr></thead><tbody><tr><td>1</td><td><code>git clone https://github.com/dshakes/tokengrid &amp;&amp; cd tokengrid &amp;&amp; lab/up.sh</code></td><td>A local cluster: simulated A100 and L40S GPUs, llm-d router, Kueue, Prometheus</td></tr><tr><td>2</td><td><code>lab/e2e.sh</code></td><td>Every stage run and asserted against the lab's known layout. On your own cluster, start with <code>tokengrid doctor --url &lt;prometheus&gt;</code></td></tr><tr><td>3</td><td><code>lab/sweep.sh mid</code> then <code>cargo run -- curve lab/.cache/sweep/mid --model lab/mid --gpu-type NVIDIA-L40S</code></td><td>A capacity curve: requests per second at your latency target</td></tr><tr><td>4</td><td><code>cargo run -- --advise lab/.cache/curves --agent prom --url http://127.0.0.1:19090</code></td><td>The agent's proposal: headroom, what to measure next, risks. Needs a Claude API key</td></tr><tr><td>5</td><td><code>cargo run -- apply advice.json --namespace lab --prom http://127.0.0.1:19090 --approve</code></td><td>Changes applied one at a time, verified, rolled back on a miss. <code>route</code> does the same for gateway weights, <code>--buy</code> advises what to reserve</td></tr></tbody></table></div></section>
+<body>
+<nav><div class="wrap">
+  <a class="brand" href="#top"><span class="mark" aria-hidden="true"><i></i><i></i><i class="a"></i><i></i><i class="a"></i><i class="b"></i><i class="a"></i><i class="a"></i><i class="a"></i></span>tokengrid</a>
+  <a class="l" href="#how">How it works</a><a class="l" href="#run">A real run</a><a class="l" href="#numbers">Numbers</a><a class="l" href="#start">Start</a><a class="l" href="#status">Status</a>
+  <span class="sp"></span>
+  <button id="theme" aria-label="Switch between dark and light">◐</button>
+  <a class="btn" href="https://github.com/dshakes/tokengrid">GitHub</a>
+</div></nav>
 
-<section class="page"><div class="pagehead"><h2>What the lab has shown</h2></div><div class="tablewrap"><table><thead><tr><th>Check</th><th>Result</th></tr></thead><tbody><tr><td>Observer against a lab built as 25% cold, 25% unallocated, 50% serving</td><td>Reported 26 / 29 / 41 and named both idle models</td></tr><tr><td>Azure public trace through the llm-d router</td><td>19,366 of 19,366 requests succeeded</td></tr><tr><td>Capacity curve on simulators set to saturate near 296 and 606 tokens/s</td><td>Measured 293 and 580</td></tr><tr><td>Apply with an impossible latency target</td><td>Applied, failed verification, restored; later changes not attempted</td></tr><tr><td>Apply with Kueue quotas</td><td>Two idle models slept, batch quotas rose by the freed GPUs, a waiting batch job was admitted</td></tr><tr><td>Replay over 3 hours of a proposal sized on 15 minutes</td><td>Flagged the proposal to sleep a model that had traffic earlier</td></tr><tr><td>Route across two stand-in providers, one five times the price</td><td>All traffic moved to the cheaper one</td></tr><tr><td>Capacity agent, one live run</td><td>Two turns, 5,298 tokens; chose 30% headroom to keep one-failure cover</td></tr><tr><td>MCP server for other agents</td><td>Lists both tools, returns the live report, rejects bad input</td></tr></tbody></table></div><p>The lab checks plumbing, integration and method. Its latencies are configured, so none of this is a real GPU performance number.</p></section>
+<header class="hero" id="top"><div class="wrap">
+  <div>
+    <div class="kick">Open source · pre-alpha</div>
+    <h1>The decision plane for LLM inference.</h1>
+    <p class="lede">Tokengrid measures your GPU fleet, decides what runs where, and drives llm-d, Kueue, Dynamo and your gateway to do it. An agent runs the loop. Requests never pass through it.</p>
+    <div class="cta"><a class="btn primary" href="#start">Get your commands</a><a class="btn" href="#run">Watch a real run</a></div>
+  </div>
+  <div class="card" aria-label="The lab fleet before and after one agent cycle">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+      <strong>The lab fleet: 8 reserved GPUs</strong>
+      <div class="seg" id="when" role="group" aria-label="Moment"></div>
+    </div>
+    <div id="fleet"></div>
+    <div class="legend" style="margin-top:10px"><span><i style="background:var(--acc)"></i>serving</span><span><i style="background:var(--warn)"></i>held, serving nothing</span><span><i style="background:var(--acc2)"></i>handed to batch</span><span><i style="border:1px dashed var(--mute)"></i>free</span></div>
+    <p class="note" id="fleetnote" style="margin:12px 0 0"></p>
+  </div>
+</div></header>
 
-<section class="page"><div class="pagehead"><h2>The muscles exist. The brain does not.</h2></div><figure><div class="scroll"><svg class="d" viewBox="0 0 960 300" role="img" aria-label="Four existing layers, gateways, GPU serving, cluster mechanics and providers, with a missing decision plane above them that sends plans down and receives evidence up."><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker><marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mka" d="M0,0 L10,5 L0,10 z"/></marker></defs><rect class="ba" x="20" y="20" width="920" height="92" rx="5"/><text class="ta tt" x="32" y="42">DECISION PLANE · missing today</text><text class="tm" x="32" y="60">one measured model of capacity, quality and cost</text><text class="tm" x="32" y="76">decides what runs where, what sleeps, what to buy, where traffic goes</text><rect class="b" x="20" y="196" width="215" height="84" rx="5"/><text class="tt" x="32" y="218">Gateways</text><text class="tm" x="32" y="236">LiteLLM · agentgateway</text><text class="tm" x="32" y="252">Praxis · Kong</text><path class="la" d="M100,112 V194" marker-end="url(#aa)"/><path class="ld" d="M155,196 V114" marker-end="url(#a)"/><rect class="b" x="255" y="196" width="215" height="84" rx="5"/><text class="tt" x="267" y="218">GPU serving</text><text class="tm" x="267" y="236">llm-d · Dynamo</text><text class="tm" x="267" y="252">vLLM · SGLang</text><path class="la" d="M335,112 V194" marker-end="url(#aa)"/><path class="ld" d="M390,196 V114" marker-end="url(#a)"/><rect class="b" x="490" y="196" width="215" height="84" rx="5"/><text class="tt" x="502" y="218">Cluster mechanics</text><text class="tm" x="502" y="236">Kueue · DRA · sleep/wake</text><text class="tm" x="502" y="252">batch gateway</text><path class="la" d="M570,112 V194" marker-end="url(#aa)"/><path class="ld" d="M625,196 V114" marker-end="url(#a)"/><rect class="b" x="725" y="196" width="215" height="84" rx="5"/><text class="tt" x="737" y="218">Providers</text><text class="tm" x="737" y="236">quotas · commitments</text><text class="tm" x="737" y="252">batch tiers</text><path class="la" d="M805,112 V194" marker-end="url(#aa)"/><path class="ld" d="M860,196 V114" marker-end="url(#a)"/><text class="ta" x="30" y="160">plans ↓</text><text class="tm" x="165" y="160">↑ evidence</text><text class="tm" x="930" y="160" text-anchor="end">EXISTS TODAY · kept, not rebuilt</text></svg></div><figcaption>Every mechanism is already open source. What no project has is one place that measures all of it and decides across it.</figcaption></figure></section>
+<section id="how"><div class="wrap">
+  <div class="kick">How it works</div>
+  <h2>It decides. Your stack serves.</h2>
+  <p class="sub">Click any box. Each one shows what Tokengrid reads or changes there, the command, and what that command printed in the lab.</p>
+  <div class="card" style="padding:14px 10px 6px"><svg id="dia" viewBox="0 0 1120 500" role="group" aria-label="Architecture diagram" style="width:100%;height:auto;display:block"></svg></div>
+  <div class="card" id="info" aria-live="polite" style="margin-top:16px"></div>
+</div></section>
 
-<section class="page"><div class="pagehead"><h2>Architecture</h2></div><figure><div class="scroll"><svg class="d" viewBox="0 0 960 416" role="img" aria-label="Architecture in four layers: agents operate, the decide layer plans, the truth layer holds the measured model, adapters act. The request path is separate and untouched."><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker><marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mka" d="M0,0 L10,5 L0,10 z"/></marker></defs><rect class="b" x="70" y="20" width="820" height="68" rx="5"/><text class="tt" x="84" y="41">OPERATE · agents</text><rect class="b" x="84" y="52" width="73" height="26" rx="13"/><text x="95" y="69">measure</text><rect class="b" x="165" y="52" width="80" height="26" rx="13"/><text x="176" y="69">capacity</text><rect class="b" x="253" y="52" width="80" height="26" rx="13"/><text x="264" y="69">incident</text><rect class="b" x="341" y="52" width="95" height="26" rx="13"/><text x="352" y="69">onboarding</text><rect class="b" x="70" y="100" width="820" height="68" rx="5"/><text class="tt" x="84" y="121">DECIDE</text><rect class="b" x="84" y="132" width="146" height="26" rx="13"/><text x="95" y="149">portfolio planner</text><rect class="b" x="238" y="132" width="124" height="26" rx="13"/><text x="249" y="149">routing policy</text><rect class="b" x="370" y="132" width="110" height="26" rx="13"/><text x="381" y="149">quality gate</text><rect class="b" x="488" y="132" width="80" height="26" rx="13"/><text x="499" y="149">forecast</text><rect class="b" x="576" y="132" width="102" height="26" rx="13"/><text x="587" y="149">twin replay</text><rect class="ba" x="70" y="180" width="820" height="68" rx="5"/><text class="ta tt" x="84" y="201">TRUTH · the measured model</text><rect class="b" x="84" y="212" width="132" height="26" rx="13"/><text x="95" y="229">capacity curves</text><rect class="b" x="224" y="212" width="102" height="26" rx="13"/><text x="235" y="229">eval scores</text><rect class="b" x="334" y="212" width="132" height="26" rx="13"/><text x="345" y="229">prices · limits</text><rect class="b" x="474" y="212" width="102" height="26" rx="13"/><text x="485" y="229">reliability</text><rect class="b" x="584" y="212" width="124" height="26" rx="13"/><text x="595" y="229">demand history</text><rect class="b" x="70" y="260" width="820" height="68" rx="5"/><text class="tt" x="84" y="281">ACT · adapters</text><rect class="b" x="84" y="292" width="58" height="26" rx="13"/><text x="95" y="309">llm-d</text><rect class="b" x="150" y="292" width="58" height="26" rx="13"/><text x="161" y="309">Kueue</text><rect class="b" x="216" y="292" width="95" height="26" rx="13"/><text x="227" y="309">sleep/wake</text><rect class="b" x="319" y="292" width="117" height="26" rx="13"/><text x="330" y="309">batch gateway</text><rect class="b" x="444" y="292" width="66" height="26" rx="13"/><text x="455" y="309">Dynamo</text><rect class="b" x="518" y="292" width="44" height="26" rx="13"/><text x="529" y="309">EKS</text><rect class="b" x="570" y="292" width="80" height="26" rx="13"/><text x="581" y="309">gateways</text><rect class="b" x="658" y="292" width="88" height="26" rx="13"/><text x="669" y="309">providers</text><path class="ld" d="M45,330 V24" marker-end="url(#a)"/><text class="tm" x="38" y="180" transform="rotate(-90 38 180)" text-anchor="middle">evidence</text><path class="la" d="M915,24 V326" marker-end="url(#aa)"/><text class="ta" x="934" y="180" transform="rotate(90 934 180)" text-anchor="middle">plans</text><rect class="bd" x="70" y="356" width="820" height="46" rx="5"/><text class="tm" x="84" y="384">REQUEST PATH · untouched</text><text x="330" y="384">apps → gateway → llm-d router → model servers</text></svg></div><figcaption>Four layers. Agents propose, the decide layer checks and plans, the truth layer is the only input, adapters are the only output.</figcaption></figure></section>
+<section id="run"><div class="wrap">
+  <div class="kick">A real run</div>
+  <h2>One agent cycle, as recorded.</h2>
+  <p class="sub" id="runsub"></p>
+  <div class="steps">
+    <div><ol id="steplist"></ol><div style="display:flex;gap:8px;margin-top:12px"><button id="play">▶ Play</button><button id="prev" aria-label="Previous step">←</button><button id="next" aria-label="Next step">→</button></div><div class="bar"><i id="prog"></i></div></div>
+    <div class="card pane" id="pane" aria-live="polite"></div>
+  </div>
+</div></section>
 
-<section class="page"><div class="pagehead"><h2>llm-d on EKS first</h2></div><figure><div class="scroll"><svg class="d" viewBox="0 0 960 404" role="img" aria-label="llm-d on EKS. The site controller reads metrics and traces from Prometheus and the OTel collector, and writes scorer weights to the llm-d router, pacing to the batch gateway, quotas to Kueue, and replica and sleep or wake changes to model pods."><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker><marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mka" d="M0,0 L10,5 L0,10 z"/></marker></defs><rect class="bd" x="20" y="16" width="920" height="372" rx="6"/><text class="tm" x="34" y="38">EKS CLUSTER · reserved GPUs</text><rect class="b" x="50" y="56" width="130" height="44" rx="5"/><text class="tt" x="62" y="78">Gateway</text><rect class="b" x="220" y="56" width="190" height="44" rx="5"/><text class="tt" x="232" y="78">llm-d router</text><rect class="b" x="450" y="56" width="150" height="44" rx="5"/><text class="tt" x="462" y="78">vLLM pods</text><rect class="b" x="640" y="56" width="270" height="44" rx="5"/><text class="tt" x="652" y="78">A100 · L40S · H100 nodes</text><path class="ln" d="M180,78 H218" marker-end="url(#a)"/><path class="ln" d="M410,78 H448" marker-end="url(#a)"/><path class="ln" d="M600,74 H638" marker-end="url(#a)"/><rect class="b" x="50" y="150" width="130" height="44" rx="5"/><text class="tt" x="62" y="172">Batch gateway</text><rect class="b" x="450" y="150" width="150" height="44" rx="5"/><text class="tt" x="462" y="172">Kueue</text><rect class="b" x="640" y="150" width="270" height="44" rx="5"/><text class="tt" x="652" y="172">Prometheus · OTel collector</text><rect class="ba" x="220" y="276" width="520" height="92" rx="5"/><text class="ta tt" x="232" y="298">SITE CONTROLLER · this project</text><text class="tm" x="232" y="316">reads telemetry and cluster state · writes only through existing APIs</text><text class="tm" x="232" y="332">every write is a reviewed, reversible change</text><path class="la" d="M315,276 V102" marker-end="url(#aa)"/><text class="ta" x="323" y="196">scorer weights</text><text class="tm" x="323" y="213">applied as a rollout</text><path class="la" d="M240,276 V236 H115 V196" marker-end="url(#aa)"/><text class="ta" x="60" y="228">pacing</text><path class="la" d="M525,276 V196" marker-end="url(#aa)"/><text class="ta" x="462" y="240">quotas</text><path class="la" d="M620,276 V94 H602" marker-end="url(#aa)"/><text class="ta" x="628" y="262">replicas · sleep/wake</text><path class="ld" d="M860,194 V320 H742" marker-end="url(#a)"/><text class="tm" x="852" y="228" text-anchor="end">metrics · traces</text></svg></div><figcaption>The site controller adds no component to the request path. The llm-d router reads its configuration at startup, so weight changes are staged rollouts and per-request choices stay with llm-d.</figcaption></figure></section>
+<section id="numbers"><div class="wrap">
+  <div class="kick">Numbers</div>
+  <h2>What the lab measured.</h2>
+  <p class="sub">A simulated cluster, so these check the method and the plumbing, not GPU performance.</p>
+  <div class="grid2">
+    <div class="card"><h3>Where the reserved GPU-hours went</h3><p class="note" id="hoursnote"></p><div class="stack" id="stack" style="margin:14px 0"></div><div class="legend" id="stacklegend"></div><details style="margin-top:12px"><summary class="note" style="cursor:pointer">Show as a table</summary><div id="stacktable"></div></details></div>
+    <div class="card"><h3>A bursty model, as recorded</h3><p class="note" id="seriesnote"></p><svg id="chart" viewBox="0 0 520 220" style="width:100%;height:auto;display:block;margin-top:8px" role="img" aria-label="Tokens per second for the bursty model over time"></svg></div>
+  </div>
+</div></section>
 
-<section class="page"><div class="pagehead"><h2>Who decides, and when</h2></div><figure><div class="scroll"><svg class="d" viewBox="0 0 960 220" role="img" aria-label="Decisions by time scale. Milliseconds and seconds stay with the llm-d router and the gateway. Minutes, hours and weeks belong to this project: wake and sleep, re-planning the fleet, and what to reserve."><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker><marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mka" d="M0,0 L10,5 L0,10 z"/></marker></defs><path class="ln" d="M40,186 H920"/><rect class="b" x="24" y="40" width="170" height="84" rx="5"/><text class="tt" x="36" y="62">pick a replica</text><text class="tm" x="36" y="80">llm-d router</text><path class="ln" d="M109,124 V186"/><circle class="mk" cx="109" cy="186" r="5"/><text class="tm" x="109" y="208" text-anchor="middle">milliseconds</text><rect class="b" x="210" y="40" width="170" height="84" rx="5"/><text class="tt" x="222" y="62">fail over</text><text class="tm" x="222" y="80">gateway</text><path class="ln" d="M295,124 V186"/><circle class="mk" cx="295" cy="186" r="5"/><text class="tm" x="295" y="208" text-anchor="middle">seconds</text><rect class="ba" x="396" y="40" width="170" height="84" rx="5"/><text class="ta tt" x="408" y="62">wake · sleep · tune</text><text class="tm" x="408" y="80">via adapters</text><path class="ln" d="M481,124 V186"/><circle class="mka" cx="481" cy="186" r="5"/><text class="tm" x="481" y="208" text-anchor="middle">minutes</text><rect class="ba" x="582" y="40" width="170" height="84" rx="5"/><text class="ta tt" x="594" y="62">re-plan the fleet</text><text class="tm" x="594" y="80">solver + twin</text><path class="ln" d="M667,124 V186"/><circle class="mka" cx="667" cy="186" r="5"/><text class="tm" x="667" y="208" text-anchor="middle">hours</text><rect class="ba" x="768" y="40" width="170" height="84" rx="5"/><text class="ta tt" x="780" y="62">what to reserve</text><text class="tm" x="780" y="80">a person approves</text><path class="ln" d="M853,124 V186"/><circle class="mka" cx="853" cy="186" r="5"/><text class="tm" x="853" y="208" text-anchor="middle">weeks</text><text class="tm" x="24" y="24">WHO DECIDES, BY TIME SCALE · outlined = existing systems · green = this project</text></svg></div><figcaption>Fast decisions stay where they are today. This project owns the slower ones nobody makes.</figcaption></figure></section>
+<section id="start"><div class="wrap">
+  <div class="kick">Start</div>
+  <h2>Your commands, for your cluster.</h2>
+  <p class="sub">Fill in what you have. Nothing leaves this page. Every command is read-only until it says <code>--approve</code>.</p>
+  <div class="two" style="grid-template-columns:1fr 1.35fr">
+    <div class="card">
+      <label for="k-prom">Prometheus URL</label><input type="text" id="k-prom" value="http://prometheus:9090">
+      <div style="height:12px"></div>
+      <label for="k-ns">Namespace of your model servers</label><input type="text" id="k-ns" value="models">
+      <div class="checks">
+        <label><input type="checkbox" id="k-kueue"> Kueue batch queue</label>
+        <label><input type="checkbox" id="k-gw"> LiteLLM gateway</label>
+        <label><input type="checkbox" id="k-agent" checked> Use the agent</label>
+        <label><input type="checkbox" id="k-lab"> No cluster: use the lab</label>
+      </div>
+      <p class="note" style="margin:14px 0 0">Or let the tool ask: <code>tokengrid start</code> checks each requirement and prints these for what it finds.</p>
+    </div>
+    <div id="cmds" style="display:flex;flex-direction:column;gap:10px"></div>
+  </div>
+</div></section>
 
-<section class="page"><div class="pagehead"><h2>The measured model</h2></div><figure><div class="scroll"><svg class="d" viewBox="0 0 960 286" role="img" aria-label="The measured model. Left: latency against load for two GPU types; capacity is where each curve crosses the latency target. Right: a grid of model variants against tasks showing which may serve, decided by evals."><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker><marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mka" d="M0,0 L10,5 L0,10 z"/></marker></defs><text class="tm" x="70" y="24">FIRST-TOKEN LATENCY vs LOAD · illustrative</text><path class="ln" d="M70,50 V240 H440"/><path class="ld" d="M70,154 H440"/><text class="tm" x="76" y="148">latency target</text><path d="M70.0,224.5 L76.4,223.9 L82.7,223.4 L89.1,222.8 L95.4,222.1 L101.8,221.4 L108.1,220.7 L114.5,219.9 L120.8,219.0 L127.2,218.0 L133.5,216.9 L139.9,215.8 L146.2,214.5 L152.6,213.0 L158.9,211.4 L165.3,209.6 L171.6,207.5 L178.0,205.1 L184.4,202.4 L190.7,199.1 L197.1,195.3 L203.4,190.7 L209.8,185.0 L216.1,177.8 L222.5,168.5 L228.8,155.9 L235.2,137.8 L241.5,110.0 L247.9,61.2 L254.2,50.0 L260.6,50.0" fill="none" stroke="var(--s2)" stroke-width="2"/><path d="M70.0,224.5 L76.4,224.2 L82.7,223.9 L89.1,223.6 L95.4,223.3 L101.8,222.9 L108.1,222.6 L114.5,222.2 L120.8,221.9 L127.2,221.5 L133.5,221.1 L139.9,220.7 L146.2,220.2 L152.6,219.8 L158.9,219.3 L165.3,218.8 L171.6,218.2 L178.0,217.7 L184.4,217.1 L190.7,216.5 L197.1,215.8 L203.4,215.1 L209.8,214.4 L216.1,213.6 L222.5,212.8 L228.8,211.9 L235.2,211.0 L241.5,210.0 L247.9,208.9 L254.2,207.8 L260.6,206.5 L266.9,205.2 L273.3,203.7 L279.6,202.2 L286.0,200.4 L292.4,198.5 L298.7,196.5 L305.1,194.2 L311.4,191.6 L317.8,188.8 L324.1,185.6 L330.5,182.0 L336.8,177.8 L343.2,173.0 L349.5,167.5 L355.9,160.9 L362.2,152.9 L368.6,143.3 L374.9,131.2 L381.3,115.6 L387.6,94.9 L394.0,65.9 L400.4,50.0 L406.7,50.0 L413.1,50.0 L419.4,50.0" fill="none" stroke="var(--s1)" stroke-width="2"/><path class="ld" d="M230,154 V240"/><circle cx="230" cy="154" r="5" fill="var(--s2)" stroke="var(--panel)" stroke-width="2"/><text x="230" y="258" text-anchor="middle">L40S · 38/s</text><path class="ld" d="M362,154 V240"/><circle cx="362" cy="154" r="5" fill="var(--s1)" stroke="var(--panel)" stroke-width="2"/><text x="362" y="258" text-anchor="middle">A100 · 69/s</text><text class="tm" x="440" y="276" text-anchor="end">requests per second →</text><text class="tm" x="540" y="24">MAY THIS VARIANT SERVE THIS TASK? · illustrative</text><text class="tm" x="700" y="56" text-anchor="middle">extract</text><text class="tm" x="762" y="56" text-anchor="middle">code</text><text class="tm" x="824" y="56" text-anchor="middle">chat</text><text class="tm" x="886" y="56" text-anchor="middle">tools</text><text x="540" y="95">full precision</text><rect class="ba" x="672" y="70" width="56" height="38" rx="4"/><text class="ta" x="700" y="94" text-anchor="middle">pass</text><rect class="ba" x="734" y="70" width="56" height="38" rx="4"/><text class="ta" x="762" y="94" text-anchor="middle">pass</text><rect class="ba" x="796" y="70" width="56" height="38" rx="4"/><text class="ta" x="824" y="94" text-anchor="middle">pass</text><rect class="ba" x="858" y="70" width="56" height="38" rx="4"/><text class="ta" x="886" y="94" text-anchor="middle">pass</text><text x="540" y="139">8-bit</text><rect class="ba" x="672" y="114" width="56" height="38" rx="4"/><text class="ta" x="700" y="138" text-anchor="middle">pass</text><rect class="ba" x="734" y="114" width="56" height="38" rx="4"/><text class="ta" x="762" y="138" text-anchor="middle">pass</text><rect class="ba" x="796" y="114" width="56" height="38" rx="4"/><text class="ta" x="824" y="138" text-anchor="middle">pass</text><rect class="ba" x="858" y="114" width="56" height="38" rx="4"/><text class="ta" x="886" y="138" text-anchor="middle">pass</text><text x="540" y="183">4-bit</text><rect class="ba" x="672" y="158" width="56" height="38" rx="4"/><text class="ta" x="700" y="182" text-anchor="middle">pass</text><rect class="b" x="734" y="158" width="56" height="38" rx="4"/><text class="tm" x="762" y="182" text-anchor="middle">fail</text><rect class="ba" x="796" y="158" width="56" height="38" rx="4"/><text class="ta" x="824" y="182" text-anchor="middle">pass</text><rect class="ba" x="858" y="158" width="56" height="38" rx="4"/><text class="ta" x="886" y="182" text-anchor="middle">pass</text><text x="540" y="227">small model</text><rect class="ba" x="672" y="202" width="56" height="38" rx="4"/><text class="ta" x="700" y="226" text-anchor="middle">pass</text><rect class="b" x="734" y="202" width="56" height="38" rx="4"/><text class="tm" x="762" y="226" text-anchor="middle">fail</text><rect class="b" x="796" y="202" width="56" height="38" rx="4"/><text class="tm" x="824" y="226" text-anchor="middle">fail</text><rect class="b" x="858" y="202" width="56" height="38" rx="4"/><text class="tm" x="886" y="226" text-anchor="middle">fail</text></svg></div><figcaption>Capacity is where a measured curve meets the latency target, per model, GPU type and engine setting. A cheaper variant serves a task only while its evals pass. Agents spend idle GPU time keeping both current.</figcaption></figure></section>
+<section id="status"><div class="wrap">
+  <div class="kick">Status</div>
+  <h2>What is real today.</h2>
+  <p class="sub">"Lab" means it ran end to end on a local cluster with simulated GPUs. Nothing has run on real GPUs yet.</p>
+  <div class="card" style="padding:6px 10px;overflow-x:auto"><table id="stat"></table></div>
+</div></section>
 
-<section class="page"><div class="pagehead"><h2>Event-driven core</h2></div><figure><div class="scroll"><svg class="d" viewBox="0 0 960 300" role="img" aria-label="Event flow. Streams from telemetry, Kubernetes and providers are ingested into an append-only event log. The truth store, planner, agents and audit consume it. Actuators apply plans and report results as events."><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker><marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mka" d="M0,0 L10,5 L0,10 z"/></marker></defs><rect class="b" x="20" y="24" width="170" height="38" rx="5"/><text class="tt" x="32" y="46">OTLP stream</text><path class="ln" d="M190,43 H228" marker-end="url(#a)"/><rect class="b" x="20" y="74" width="170" height="38" rx="5"/><text class="tt" x="32" y="96">Prometheus</text><path class="ln" d="M190,93 H228" marker-end="url(#a)"/><rect class="b" x="20" y="124" width="170" height="38" rx="5"/><text class="tt" x="32" y="146">Kubernetes watch</text><path class="ln" d="M190,143 H228" marker-end="url(#a)"/><rect class="b" x="20" y="174" width="170" height="38" rx="5"/><text class="tt" x="32" y="196">provider usage</text><path class="ln" d="M190,193 H228" marker-end="url(#a)"/><rect class="b" x="230" y="70" width="130" height="100" rx="5"/><text class="tt" x="242" y="92">INGEST</text><text class="tm" x="242" y="110">async</text><text class="tm" x="242" y="126">streaming</text><text class="tm" x="242" y="142">backpressure</text><path class="ln" d="M360,120 H398" marker-end="url(#a)"/><rect class="ba" x="400" y="24" width="200" height="190" rx="5"/><text class="ta tt" x="412" y="46">EVENT LOG</text><text class="tm" x="412" y="64">append-only · replayable</text><text class="tm" x="412" y="80">every change is an event</text><text class="tm" x="412" y="96"></text><text class="tm" x="412" y="112">observed · measured</text><text class="tm" x="412" y="128">proposed · approved</text><text class="tm" x="412" y="144">applied · verified</text><rect class="b" x="650" y="24" width="290" height="38" rx="5"/><text class="tt" x="662" y="46">Truth store</text><text class="tm" x="790" y="48">Postgres</text><path class="ln" d="M600,43 H648" marker-end="url(#a)"/><rect class="b" x="650" y="74" width="290" height="38" rx="5"/><text class="tt" x="662" y="96">Planner</text><text class="tm" x="790" y="98">re-plans on change</text><path class="ln" d="M600,93 H648" marker-end="url(#a)"/><rect class="b" x="650" y="124" width="290" height="38" rx="5"/><text class="tt" x="662" y="146">Agents</text><text class="tm" x="790" y="148">react to events</text><path class="ln" d="M600,143 H648" marker-end="url(#a)"/><rect class="b" x="650" y="174" width="290" height="38" rx="5"/><text class="tt" x="662" y="196">Audit</text><text class="tm" x="790" y="198">hash-chained</text><path class="ln" d="M600,193 H648" marker-end="url(#a)"/><rect class="b" x="400" y="250" width="200" height="40" rx="5"/><text class="tt" x="412" y="272">ACTUATORS · adapters</text><path class="la" d="M470,214 V248" marker-end="url(#aa)"/><path class="ld" d="M530,250 V216" marker-end="url(#a)"/><text class="tm" x="612" y="238">results come back as events</text></svg></div><figcaption>Nothing polls. Telemetry streams in, every change is an event, and any consumer can be rebuilt by replaying the log.</figcaption></figure></section>
+<footer><div class="wrap">Apache-2.0 · <a href="https://github.com/dshakes/tokengrid">github.com/dshakes/tokengrid</a> · <a href="https://github.com/dshakes/tokengrid/blob/main/docs/DESIGN.md">Design notes</a> · <span id="rec"></span></div></footer>
+<div id="tip" role="tooltip"></div>
 
-<section class="page"><div class="pagehead"><h2>Agents propose, checks decide</h2></div><figure><div class="scroll"><svg class="d" viewBox="0 0 960 230" role="img" aria-label="The agent loop: observe, hypothesize, measure, propose, replay in a twin, policy check, canary, apply, verify. Agents own hypothesize, measure and propose. Four autonomy levels from observe only to acting within agreed bounds."><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker><marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mka" d="M0,0 L10,5 L0,10 z"/></marker></defs><text class="tm" x="20" y="22">green = an agent decides what to try · outlined = deterministic code decides whether it happens</text><rect class="b" x="20" y="40" width="92" height="46" rx="5"/><text class="tt" x="66" y="68" text-anchor="middle">Observe</text><path class="ln" d="M112,63 H122" marker-end="url(#a)"/><rect class="ba" x="124" y="40" width="92" height="46" rx="5"/><text class="ta tt" x="170" y="68" text-anchor="middle">Hypothesize</text><path class="ln" d="M216,63 H226" marker-end="url(#a)"/><rect class="ba" x="228" y="40" width="92" height="46" rx="5"/><text class="ta tt" x="274" y="68" text-anchor="middle">Measure</text><path class="ln" d="M320,63 H330" marker-end="url(#a)"/><rect class="ba" x="332" y="40" width="92" height="46" rx="5"/><text class="ta tt" x="378" y="68" text-anchor="middle">Propose</text><path class="ln" d="M424,63 H434" marker-end="url(#a)"/><rect class="b" x="436" y="40" width="92" height="46" rx="5"/><text class="tt" x="482" y="68" text-anchor="middle">Replay</text><path class="ln" d="M528,63 H538" marker-end="url(#a)"/><rect class="b" x="540" y="40" width="92" height="46" rx="5"/><text class="tt" x="586" y="68" text-anchor="middle">Policy</text><path class="ln" d="M632,63 H642" marker-end="url(#a)"/><rect class="b" x="644" y="40" width="92" height="46" rx="5"/><text class="tt" x="690" y="68" text-anchor="middle">Canary</text><path class="ln" d="M736,63 H746" marker-end="url(#a)"/><rect class="b" x="748" y="40" width="92" height="46" rx="5"/><text class="tt" x="794" y="68" text-anchor="middle">Apply</text><path class="ln" d="M840,63 H850" marker-end="url(#a)"/><rect class="b" x="852" y="40" width="92" height="46" rx="5"/><text class="tt" x="898" y="68" text-anchor="middle">Verify</text><path class="ld" d="M898,86 V118 H66 V88" marker-end="url(#a)"/><text class="tm" x="480" y="136" text-anchor="middle">results become evidence · a failed verify rolls back</text><rect class="ba" x="20" y="160" width="220" height="56" rx="5"/><text class="tt" x="32" y="182">L0 · observe</text><text class="tm" x="32" y="200">reports only</text><rect class="b" x="252" y="160" width="220" height="56" rx="5"/><text class="tt" x="264" y="182">L1 · advise</text><text class="tm" x="264" y="200">plans as diffs</text><rect class="b" x="484" y="160" width="220" height="56" rx="5"/><text class="tt" x="496" y="182">L2 · act with approval</text><text class="tm" x="496" y="200">a person clicks</text><rect class="b" x="716" y="160" width="220" height="56" rx="5"/><text class="tt" x="728" y="182">L3 · act within bounds</text><text class="tm" x="728" y="200">pre-agreed limits</text></svg></div><figcaption>An agent never applies a change directly. Autonomy is raised per action type, only after that action has a clean record at the level below.</figcaption></figure></section>
+<script src="data/run.js"></script>
+<script>
+"use strict";
+const T = window.TG || {};
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const short = m => String(m).replace(/^lab\//, "");
+const gpuShort = t => /A100/.test(t) ? "A100" : /L40S/.test(t) ? "L40S" : t;
+const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const hm = ts => new Date(ts * 1000).toISOString().slice(11, 16);
+// Model text is data: escape first, then allow only code, bold and bullets.
+const md = s => { let out = "", list = false;
+  for (const raw of String(s || "").split("\n")) { const l = esc(raw).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+    if (/^\s*[-*] /.test(raw)) { if (!list) { out += "<ul>"; list = true; } out += "<li>" + l.replace(/^\s*[-*] /, "") + "</li>"; }
+    else { if (list) { out += "</ul>"; list = false; } if (l.trim()) out += "<p>" + l + "</p>"; } }
+  return out + (list ? "</ul>" : ""); };
+const code = (text, copy = true) => `<div class="code${copy ? " copy" : ""}">${copy ? "<button data-copy>Copy</button>" : ""}<pre>${esc(text)}</pre></div>`;
+document.addEventListener("click", e => { const b = e.target.closest("[data-copy]"); if (!b) return;
+  navigator.clipboard?.writeText(b.parentElement.querySelector("pre").textContent).then(() => { b.textContent = "Copied"; setTimeout(() => b.textContent = "Copy", 1200); }); });
 
-<section class="page"><div class="pagehead"><h2>Agentic observability</h2></div><figure><div class="scroll"><svg class="d" viewBox="0 0 960 262" role="img" aria-label="A decision shown as a trace waterfall: agent reasoning, a benchmark and an eval run, the solver, twin replay, policy check, canary apply and verification, each a span."><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker><marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mka" d="M0,0 L10,5 L0,10 z"/></marker></defs><text class="tm" x="20" y="22">ONE DECISION = ONE TRACE</text><text class="" x="20" y="52">plan-4812</text><rect class="fn" x="330" y="40" width="590" height="16" rx="3"/><text class="ta" x="34" y="76">agent.reason · model, tokens</text><rect class="mka" x="342" y="64" width="94" height="16" rx="3"/><text class="ta" x="34" y="100">tool.benchmark · L40S, 4-bit</text><rect class="mka" x="436" y="88" width="201" height="16" rx="3"/><text class="ta" x="34" y="124">tool.eval · 312 cases</text><rect class="mka" x="507" y="112" width="130" height="16" rx="3"/><text class="" x="34" y="148">solver.solve</text><rect class="fn" x="643" y="136" width="18" height="16" rx="3"/><text class="" x="34" y="172">twin.replay · 7 days</text><rect class="fn" x="660" y="160" width="83" height="16" rx="3"/><text class="" x="34" y="196">policy.check</text><rect class="fn" x="743" y="184" width="12" height="16" rx="3"/><text class="" x="34" y="220">k8s.apply · canary</text><rect class="fn" x="755" y="208" width="71" height="16" rx="3"/><text class="" x="34" y="244">verify · target held</text><rect class="fn" x="826" y="232" width="94" height="16" rx="3"/></svg></div><figcaption>Agent reasoning, tool runs and cluster changes share one trace, using OpenTelemetry's generative-AI conventions. The same data is exposed over MCP so any agent can question the fleet.</figcaption></figure></section>
+// Theme
+const root = document.documentElement;
+let saved = null; try { saved = localStorage.getItem("tg-theme"); } catch {}
+root.dataset.theme = saved || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+$("#theme").onclick = () => { root.dataset.theme = root.dataset.theme === "light" ? "dark" : "light"; try { localStorage.setItem("tg-theme", root.dataset.theme); } catch {} };
 
-<section class="page"><div class="pagehead"><h2>Availability</h2></div><figure><div class="scroll"><svg class="d" viewBox="0 0 960 320" role="img" aria-label="Topology. A three-replica hub with leader election, replicated Postgres and event log. One site controller per cluster dials out to the hub. If the hub is down sites keep the last plan; if a site controller is down llm-d keeps routing."><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker><marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mka" d="M0,0 L10,5 L0,10 z"/></marker></defs><rect class="ba" x="300" y="24" width="360" height="112" rx="5"/><text class="ta tt" x="312" y="46">HUB · three replicas</text><rect class="b" x="312" y="58" width="132" height="26" rx="13"/><text x="323" y="75">leader by Lease</text><rect class="b" x="452" y="58" width="102" height="26" rx="13"/><text x="463" y="75">Postgres HA</text><rect class="b" x="312" y="92" width="110" height="26" rx="13"/><text x="323" y="109">event log ×3</text><rect class="b" x="430" y="92" width="117" height="26" rx="13"/><text x="441" y="109">mTLS · SPIFFE</text><rect class="b" x="40" y="220" width="260" height="60" rx="5"/><text class="tt" x="52" y="242">EKS us-east</text><text class="tm" x="52" y="260">site controller</text><path class="la" d="M170,220 V180 H420 V138" marker-end="url(#aa)"/><rect class="b" x="350" y="220" width="260" height="60" rx="5"/><text class="tt" x="362" y="242">EKS eu-west</text><text class="tm" x="362" y="260">site controller</text><path class="la" d="M480,220 V180 H480 V138" marker-end="url(#aa)"/><rect class="b" x="660" y="220" width="260" height="60" rx="5"/><text class="tt" x="672" y="242">On-prem · other cloud</text><text class="tm" x="672" y="260">site controller</text><path class="la" d="M790,220 V180 H540 V138" marker-end="url(#aa)"/><text class="ta" x="40" y="172">sites dial out · gRPC stream</text><text class="ts" x="690" y="60">hub down</text><text class="tm" x="690" y="78">sites keep the last plan</text><text class="ts" x="40" y="306">site controller down</text><text class="tm" x="200" y="306">llm-d keeps routing on current settings</text></svg></div><figcaption>The control plane can fail without an outage because it is not in the request path. Sites initiate every connection, so no inbound access to clusters is needed.</figcaption></figure></section>
+// Tooltip
+const tip = $("#tip");
+const showTip = (e, html) => { tip.innerHTML = html; tip.style.display = "block"; const w = tip.offsetWidth;
+  tip.style.left = Math.min(innerWidth - w - 8, e.clientX + 14) + "px"; tip.style.top = (e.clientY + 14) + "px"; };
+const hideTip = () => tip.style.display = "none";
 
-<section class="page"><div class="pagehead"><h2>Adapters</h2></div><div class="tablewrap"><table><thead><tr><th>Integrates with</th><th>Reads</th><th>Writes</th><th>Stage</th></tr></thead><tbody><tr><td>DCGM exporter</td><td>GPU use and type</td><td>nothing</td><td>0</td></tr><tr><td>vLLM · SGLang</td><td>tokens, latency, cache</td><td>nothing</td><td>0</td></tr><tr><td>llm-d router</td><td>pool and queue state</td><td>scorer weights</td><td>3</td></tr><tr><td>Kueue</td><td>queue state</td><td>quotas</td><td>3</td></tr><tr><td>Sleep and wake (llm-d, AIBrix)</td><td>model state</td><td>wake, sleep</td><td>3</td></tr><tr><td>Batch gateway</td><td>backlog</td><td>pacing</td><td>3</td></tr><tr><td>Dynamo</td><td>planner state</td><td>pool budgets</td><td>3</td></tr><tr><td>Gateways (LiteLLM, agentgateway, Praxis)</td><td>usage, refusals</td><td>weights, fallbacks</td><td>4</td></tr><tr><td>Provider APIs</td><td>quota, billing</td><td>commitments, with approval</td><td>4 to 5</td></tr></tbody></table></div><p>Built today: the Prometheus readers, Deployment replicas, Kueue batch quotas and LiteLLM route weights. The rest are designed.</p></section>
+const events = run => ((run && run.events) || []).filter(e => e.event !== "proposed");
+const verified = run => events(run).filter(e => e.event === "verified").map(e => e.step);
+const evLines = run => events(run).map(e => `${e.event.padEnd(9)} ${e.step.target}  ${e.step.from} → ${e.step.to}`).join("\n");
 
-<section class="page"><div class="pagehead"><h2>Stack</h2></div><div class="tablewrap"><table><thead><tr><th>Concern</th><th>Choice</th></tr></thead><tbody><tr><td>Language</td><td>Rust 2024, no unsafe code, strict lints</td></tr><tr><td>Async and streaming</td><td>tokio; gRPC streams between hub and sites; OTLP in</td></tr><tr><td>Events</td><td>NATS JetStream, CloudEvents envelope, replayable</td></tr><tr><td>Cluster standards</td><td>Kubernetes controllers, server-side apply, Lease leader election, CRDs for plans</td></tr><tr><td>State</td><td>Postgres for the measured model, object storage for benchmark runs</td></tr><tr><td>Solver</td><td>HiGHS</td></tr><tr><td>Security</td><td>rustls, SPIFFE identities, Cedar policy, signed releases with SBOM, dial-out only</td></tr><tr><td>Observability</td><td>OpenTelemetry including generative-AI spans; MCP endpoint for agents</td></tr></tbody></table></div></section>
+// ---- Hero: the fleet at three moments, from the recorded advice and apply events
+(function fleet() {
+  const adv = T.advice; if (!adv) { $("#fleet").innerHTML = '<p class="note">No recorded run in this copy of the site.</p>'; return; }
+  const base = adv.changes.map(c => ({ model: short(c.model), type: c.gpu_type, n: c.current, idle: c.peak_tokens_per_sec <= 0, dep: (c.pods[0] || "").split("-").slice(0, -2).join("-") }));
+  const apply = (state, steps) => { const next = { groups: state.groups.map(g => ({ ...g })), batch: { ...state.batch } };
+    for (const s of steps) { const q = s.target.match(/^clusterqueue\/[^/]+\/(.+)$/);
+      if (q) next.batch[q[1]] = s.to; else { const g = next.groups.find(g => g.dep === s.target); if (g) g.n = s.to; } }
+    return next; };
+  const s0 = { groups: base, batch: {} }, s1 = apply(s0, verified(T.runAgent));
+  const moments = [["Before", s0, "As the agent found it."]];
+  if (verified(T.runAgent).length) moments.push(["After the agent's cycle", s1, "The agent's checked proposal, applied one change at a time, each verified."]);
+  const draw = i => { const [, st, note] = moments[i]; let html = "";
+    for (const [type, total] of Object.entries(adv.gpus)) { const tiles = [];
+      for (const g of st.groups.filter(g => g.type === type)) for (let k = 0; k < g.n; k++) tiles.push([g.idle ? "cold" : "serving", g.model]);
+      const flavor = Object.keys(st.batch).find(f => gpuShort(type).toLowerCase() === f.toLowerCase());
+      let batch = flavor ? st.batch[flavor] : 0;
+      while (tiles.length < total) tiles.push(batch-- > 0 ? ["batch", "batch"] : ["free", "free"]);
+      html += `<div class="note" style="margin-top:14px">${esc(gpuShort(type))}</div><div class="gpus">` + tiles.map(([k, m]) => `<div class="gpu ${k}"><b>${esc(m)}</b><span>${k === "cold" ? "idle" : k === "free" || k === "batch" ? "\u00a0" : k}</span></div>`).join("") + "</div>"; }
+    $("#fleet").innerHTML = html; $("#fleetnote").textContent = note;
+    [...$("#when").children].forEach((b, j) => b.setAttribute("aria-pressed", j === i)); };
+  $("#when").innerHTML = moments.length > 1 ? moments.map(m => `<button>${m[0]}</button>`).join("") : "";
+  [...$("#when").children].forEach((b, i) => b.onclick = () => draw(i));
+  draw(0);
+})();
 
-<section class="page"><div class="pagehead"><h2>Build order</h2></div><figure><div class="scroll"><svg class="d" viewBox="0 0 960 244" role="img" aria-label="Six build stages from observe to global; each has a first cut that runs in the lab. Below, stage zero output from one local lab run: 29 percent unallocated, 26 percent cold model, 4 percent spare, 41 percent working."><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mk" d="M0,0 L10,5 L0,10 z"/></marker><marker id="aa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="mka" d="M0,0 L10,5 L0,10 z"/></marker></defs><rect class="ba" x="20" y="24" width="140" height="58" rx="5"/><text class="ta tt" x="32" y="46">0 · Observe</text><text class="tm" x="32" y="64">read-only</text><path class="ln" d="M160,53 H174" marker-end="url(#a)"/><rect class="ba" x="176" y="24" width="140" height="58" rx="5"/><text class="ta tt" x="188" y="46">1 · Measure</text><text class="tm" x="188" y="64">load sweep</text><path class="ln" d="M316,53 H330" marker-end="url(#a)"/><rect class="ba" x="332" y="24" width="140" height="58" rx="5"/><text class="ta tt" x="344" y="46">2 · Advise</text><text class="tm" x="344" y="64">sizing · replay</text><path class="ln" d="M472,53 H486" marker-end="url(#a)"/><rect class="ba" x="488" y="24" width="140" height="58" rx="5"/><text class="ta tt" x="500" y="46">3 · Act on GPUs</text><text class="tm" x="500" y="64">replicas · quota</text><path class="ln" d="M628,53 H642" marker-end="url(#a)"/><rect class="ba" x="644" y="24" width="140" height="58" rx="5"/><text class="ta tt" x="656" y="46">4 · Providers</text><text class="tm" x="656" y="64">gateway weights</text><path class="ln" d="M784,53 H798" marker-end="url(#a)"/><rect class="ba" x="800" y="24" width="140" height="58" rx="5"/><text class="ta tt" x="812" y="46">5 · Global</text><text class="tm" x="812" y="64">what to reserve</text><text class="ta" x="20" y="104">green = a first cut runs in the lab</text><text class="tm" x="260" y="104">each later stage ships only if the one before shows a measured gain</text><text class="tm" x="20" y="146">STAGE 0 OUTPUT · simulated lab, one local run · share of reserved GPU-hours</text><rect class="fn" x="20" y="158" width="265" height="40" rx="3"/><text x="20" y="216">unallocated</text><text class="tm" x="20" y="232">29%</text><rect class="c2" x="287" y="158" width="237" height="40" rx="3"/><text x="287" y="216">cold model</text><text class="tm" x="287" y="232">26%</text><rect class="c4" x="526" y="158" width="35" height="40" rx="3"/><text x="526" y="216">spare</text><text class="tm" x="526" y="232">4%</text><rect class="c3" x="563" y="158" width="375" height="40" rx="3"/><text x="563" y="216">working</text><text class="tm" x="563" y="232">41%</text></svg></div><figcaption>Every stage has a first cut that runs against the simulated lab, and CI repeats the end-to-end check on every change. The README lists what each stage does not do yet.</figcaption></figure></section>
+// ---- Diagram
+const INFO = {
+  observe: { t: "Observe", d: "Four Prometheus range queries: GPU use, tokens, and first-token latency per pod. Read-only. It sorts every reserved GPU-hour into unallocated, cold model, spare replica, light load or working.", cmd: "tokengrid prom --url $PROM --hours 24",
+    out: () => T.report && `reserved GPU-hours observed: ${T.report.gpu_hours.toFixed(1)}\n` + Object.entries(T.report.hours).map(([k, v]) => `  ${k.padEnd(15)}${v.toFixed(1).padStart(6)} h ${Math.round(100 * v / T.report.gpu_hours).toString().padStart(3)}%`).join("\n") },
+  measure: { t: "Measure", d: "A stepped load test per model and GPU type gives a capacity curve: the most tokens per second one GPU serves inside your first-token target. Every decision is sized on these, never on a guess.", cmd: "lab/sweep.sh mid\ntokengrid curve .cache/sweep/mid --model lab/mid \\\n  --gpu-type NVIDIA-L40S > curves/mid.json",
+    out: () => T.advice && T.advice.changes.map(c => `${c.model.padEnd(11)} ${gpuShort(c.gpu_type).padEnd(5)} ${c.capacity_tokens_per_sec ? Math.round(c.capacity_tokens_per_sec) + " tokens/s per GPU" : "not measured"}`).join("\n") },
+  decide: { t: "Decide", d: "Deterministic code sizes each model on forecast demand and measured capacity, then backtests that policy over the recorded window. A proposal that would have left demand unserved is refused.", cmd: "tokengrid --advise curves --forecast-mins 30 \\\n  --backtest prom --url $PROM",
+    out: () => T.backtest && `regressions: ${T.backtest.regressions}\n` + T.backtest.groups.map(g => `${g.model.padEnd(11)} steps ${String(g.steps).padStart(2)}  over now ${g.over_now}  proposed ${g.over_proposed}`).join("\n") },
+  agent: { t: "Capacity agent", d: "Claude reads the same evidence through read-only tools, replays its own choice, and submits one proposal. It has no write tool. Code checks the proposal; with approval, the checked proposal is applied. It also answers questions in plain words.", cmd: 'tokengrid ask "Which model wastes the most GPU time?" --url $PROM\n\ntokengrid --curves curves --agent \\\n  run --namespace $NS --prom $PROM --approve',
+    out: () => T.ask && `(${T.ask.turns} turns, ${T.ask.tokens_used} tokens)\n\n` + T.ask.text.slice(0, 380) + "…" },
+  act: { t: "Act", d: "One change at a time. After each: wait, check the fleet still meets its latency target, and roll back and stop on a miss. A step whose starting point no longer matches the cluster is skipped, never forced. Every plan and result goes into a hash-chained journal.", cmd: "tokengrid apply advice.json --namespace $NS \\\n  --prom $PROM --journal journal.jsonl --approve",
+    out: () => evLines(T.runAgent) || evLines(T.set) },
+  apps: { t: "Apps", d: "Nothing changes here. Requests go from your apps through your gateway and router to your model servers. Tokengrid is not on that path, so if it stops, the last plan keeps serving." },
+  gateway: { t: "Gateway", d: "Tokengrid splits a model's traffic across routes (your GPUs, providers), cheapest first inside each route's limit, and writes the weights to a LiteLLM gateway. Same verify and rollback.", cmd: "tokengrid route routes.json --demand-tpm 2400 \\\n  --gateway gateway --namespace $NS --prom $PROM --approve",
+    out: () => T.route && T.route.shares.map(s => `${s.name.padEnd(12)} weight ${String(s.weight).padStart(3)}`).join("\n") + `\nhourly cost ${T.route.hourly_cost}` },
+  router: { t: "Router: llm-d, Dynamo", d: "Scorer weights in the llm-d endpoint picker can be set, or tuned: try values under live traffic and keep the one with the lowest p95 time to first token. A tie keeps the current value.", cmd: "tokengrid tune epp/hot-epp/prefix-cache-scorer \\\n  --values 2,6 --namespace $NS --prom $PROM --approve",
+    out: () => T.tune && `kept ${T.tune.kept} (was ${T.tune.from})\n` + T.tune.trials.map(t => `weight ${t.value}: p95 first token ${(+t.p95_ttft).toFixed(3)} s`).join("\n") },
+  servers: { t: "Model servers", d: "Replicas of a Deployment, or of a service in a Dynamo graph. Idle models sleep, models with demand due are woken ahead of it, busy ones are resized to forecast demand plus headroom.", cmd: "tokengrid set dgd/vllm/decode=2 \\\n  --namespace $NS --prom $PROM --approve",
+    out: () => evLines(T.set) },
+  batch: { t: "Batch: Kueue", d: "GPUs a plan frees are handed to batch work by raising the Kueue quota, and taken back before a model needs them: quota drops run before replica increases.", cmd: "tokengrid apply advice.json \\\n  --batch-quota batch/a100=NVIDIA-A100-SXM4-40GB \\\n  --namespace $NS --prom $PROM --approve",
+    out: () => events(T.runAgent).filter(e => /^clusterqueue/.test(e.step.target)).map(e => `${e.event.padEnd(9)} ${e.step.target}  ${e.step.from} → ${e.step.to}`).join("\n") },
+};
+(function diagram() {
+  const svg = $("#dia"), V = n => `var(--${n})`;
+  const node = (id, x, y, w, h, title, sub, big) => `<g class="node" data-id="${id}" tabindex="0" role="button" aria-label="${esc(title)}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="13" fill="${V(big ? "panel" : "bg")}" stroke="${V("line")}" stroke-width="1.4"/>` +
+    `<text x="${big ? x + 16 : x + w / 2}" y="${y + (big ? 34 : sub ? 28 : h / 2 + 6)}" font-size="${big ? 20 : 17}" font-weight="650" fill="${V("text")}" ${big ? "" : 'text-anchor="middle"'}>${title}</text>` +
+    (sub || []).map((s, i) => `<text x="${big ? x + 16 : x + w / 2}" y="${y + (big ? 58 : 49) + i * 19}" font-size="14" fill="${V("mute")}" ${big ? "" : 'text-anchor="middle"'}>${s}</text>`).join("") + "</g>";
+  const line = (d, c, dash) => `<path d="${d}" fill="none" stroke="${V(c)}" stroke-width="1.6" ${dash ? 'stroke-dasharray="5 5"' : ""} marker-end="url(#m-${c})"/>`;
+  const mark = c => `<marker id="m-${c}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="${V(c)}"/></marker>`;
+  const lab = (x, y, s, c = "mute", a = "start") => `<text x="${x}" y="${y}" font-size="13.5" fill="${V(c)}" text-anchor="${a}" style="font-family:var(--mono)">${s}</text>`;
+  let h = `<defs>${mark("mute")}${mark("acc")}</defs>`;
+  h += lab(40, 36, "TOKENGRID  decides", "acc");
+  h += node("agent", 570, 10, 495, 44, "Capacity agent: proposes, never applies", null);
+  h += line("M685 54V68", "mute");
+  [["observe", "Observe", ["Where reserved", "GPU-hours go"]], ["measure", "Measure", ["Capacity per model", "and GPU type"]], ["decide", "Decide", ["Forecast, size,", "backtest"]], ["act", "Act", ["One change: verify", "or roll back"]]].forEach(([id, t, s], i) => {
+    const x = 40 + i * 265; h += node(id, x, 72, 230, 104, t, s, true); if (i < 3) h += line(`M${x + 234} 124H${x + 261}`, "mute"); });
+  h += lab(40, 322, "YOUR STACK  serves, unchanged");
+  const boxes = [["apps", 40, 130, "Apps"], ["gateway", 230, 180, "Gateway", ["LiteLLM"]], ["router", 470, 200, "Router", ["llm-d · Dynamo"]], ["servers", 730, 190, "Model servers", ["reserved GPUs"]], ["batch", 980, 100, "Batch", ["Kueue"]]];
+  for (const [id, x, w, t, s] of boxes) h += node(id, x, 338, w, 68, t, s);
+  h += line("M174 372H226", "mute", true) + line("M414 372H466", "mute", true) + line("M674 372H726", "mute", true);
+  // Control: from Act down a bus to each system.
+  h += `<path d="M950 176V250H320M950 250H1030" fill="none" stroke="${V("acc")}" stroke-width="1.6"/>`;
+  for (const [x, s] of [[320, "route weights"], [570, "scorer weights"], [825, "replicas"], [1030, "quota"]]) h += line(`M${x} 250V334`, "acc") + lab(x + 9, 284, s, "acc");
+  // Evidence: metrics back up to Observe.
+  h += `<path d="M320 410V450M570 410V450" fill="none" stroke="${V("mute")}" stroke-width="1.6"/>` + line("M825 410V450H16V124H36", "mute") + lab(40, 474, "metrics, via Prometheus");
+  h += lab(1080, 474, "If Tokengrid stops, the last plan keeps serving.", "text", "end");
+  if (!still) { h += [0, 1.4, 2.8].map(b => `<circle r="4" fill="${V("mute")}"><animateMotion dur="4.2s" begin="${b}s" repeatCount="indefinite" path="M105 372H825"/></circle>`).join("");
+    h += `<circle r="4" fill="${V("acc")}"><animateMotion dur="5s" repeatCount="indefinite" path="M950 176V250H320V334"/></circle><circle r="4" fill="${V("acc")}"><animateMotion dur="5s" begin="2.5s" repeatCount="indefinite" path="M950 176V250H825V334"/></circle>`; }
+  svg.innerHTML = h;
+  const pick = id => { const n = INFO[id]; if (!n) return;
+    svg.querySelectorAll(".node").forEach(g => g.classList.toggle("on", g.dataset.id === id));
+    const out = n.out && n.out();
+    $("#info").innerHTML = `<div class="grid2"><div><div class="kick">You clicked</div><h3 style="font-size:22px">${esc(n.t)}</h3><p style="margin:6px 0 0;color:var(--mute)">${esc(n.d)}</p></div><div>` + (n.cmd ? `<label>Command</label>${code(n.cmd)}` : "") + (out ? `<div style="height:12px"></div><label>What it printed in the lab</label>${code(out, false)}` : "") + "</div></div>"; };
+  svg.addEventListener("click", e => { const g = e.target.closest(".node"); if (g) pick(g.dataset.id); });
+  svg.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { const g = e.target.closest(".node"); if (g) { e.preventDefault(); pick(g.dataset.id); } } });
+  pick("act");
+})();
 
-<footer>Pre-alpha · everything shown runs against a simulated cluster · nothing has run on real GPUs</footer>
-</div></body></html>
+// ---- The recorded run
+(function run() {
+  const agent = ((T.journal || []).map(j => j.entry).find(e => e.agent && e.agent.proposal) || {}).agent, p = agent && agent.proposal;
+  const evTable = run => `<table><tr><th>Result</th><th>Target</th><th class="num">From</th><th class="num">To</th></tr>` + events(run).map(e => `<tr><td class="${e.event === "verified" ? "ok" : e.event === "applied" ? "no" : "warn"}">${esc(e.event.replace("_", " "))}</td><td><code>${esc(e.step.target)}</code></td><td class="num">${e.step.from}</td><td class="num">${e.step.to}</td></tr>`).join("") + "</table>";
+  const steps = [], cm = (T.report && T.report.cold_models) || [], cold = Array.isArray(cm) ? cm.map(c => Array.isArray(c) ? c[0] : c) : Object.keys(cm);
+  if (T.report) steps.push(["Observe", "where the hours go", () => `<p class="q">Of ${T.report.gpu_hours.toFixed(1)} reserved GPU-hours, ${Math.round(100 * (T.report.hours.working || 0) / T.report.gpu_hours)}% were working.</p>` + code(INFO.observe.out(), false) + (cold.length ? `<p class="note" style="margin-top:12px">Holding GPUs while serving nothing: ${cold.map(esc).join(", ")}</p>` : "")]);
+  if (T.ask) steps.push(["Ask", "a question, in plain words", () => `<p class="q">“Which model is wasting the most GPU time, and what would you do about it?”</p><div class="answer">${md(T.ask.text)}</div><p class="note">${T.ask.turns} model turns · ${T.ask.tokens_used.toLocaleString()} tokens · read-only tools</p>`]);
+  if (p) steps.push(["Propose", "the agent's one proposal", () => `<div class="answer">${md(p.summary)}</div><p><span class="tag w">headroom ${Math.round(p.headroom * 100)}%</span><span class="tag">${agent.turns} turns</span><span class="tag">${agent.tokens_used.toLocaleString()} tokens</span></p>` +
+    (p.measure_next.length ? `<label>Measure next</label><table>${p.measure_next.map(m => `<tr><td><code>${esc(m.model)}</code> on ${esc(gpuShort(m.gpu_type))}</td><td>${esc(m.reason)}</td></tr>`).join("")}</table>` : "") +
+    (p.risks.length ? `<div style="height:10px"></div><label>Risks it flagged for the reviewer</label><ul style="margin:0;padding-left:20px">${p.risks.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : "")]);
+  if (T.backtest) steps.push(["Gate", "backtest before any change", () => `<p class="q">${T.backtest.regressions === 0 ? "Passed: the policy would not have left demand unserved." : "Refused: demand would have arrived unserved."}</p><p style="color:var(--mute);margin-top:0">At each past step the forecast sizes the model as it would have then. A step is “over” when the demand that followed was more than that.</p><table><tr><th>Model</th><th class="num">Steps</th><th class="num">Over today</th><th class="num">Over proposed</th></tr>${T.backtest.groups.map(g => `<tr><td><code>${esc(g.model)}</code></td><td class="num">${g.steps}</td><td class="num">${g.over_now}</td><td class="num">${g.over_proposed}</td></tr>`).join("")}</table>`]);
+  if (events(T.runAgent).length) steps.push(["Apply", "one change at a time", () => `<p class="q">${T.runAgent.ok ? "Every change held." : "A change was rolled back."}</p>${evTable(T.runAgent)}<p class="note" style="margin-top:12px">After each change: wait, check the share of requests inside the first-token target, roll back on a miss.</p>`]);
+  if (events(T.runWake).length) steps.push(["Wake", "a sleeping model with demand due", () => `<p class="q">Demand was due for a model that was asleep, so the cycle woke it.</p>${evTable(T.runWake)}` + (T.notes && T.notes.wake ? `<p style="color:var(--mute);margin:12px 0 0">${esc(T.notes.wake)}</p>` : "")]);
+  if ((T.journal || []).length) steps.push(["Audit", "a hash-chained record", () => `<p class="q">${T.journal.length} entries, each sealed with the hash of the one before.</p><table><tr><th>#</th><th>What</th><th>Hash</th></tr>${T.journal.map(j => `<tr><td>${j.seq}</td><td>${j.entry.agent ? "agent proposal" : j.entry.dry_run ? "plan (dry run)" : "apply: " + (j.entry.ok ? "every change held" : "rolled back")}</td><td><code>${esc(String(j.hash).slice(0, 20))}…</code></td></tr>`).join("")}</table><p class="note" style="margin-top:12px"><code>tokengrid journal journal.jsonl</code> verifies the chain; an edited or removed entry breaks it.</p>`]);
+  if (!steps.length) { $("#pane").innerHTML = '<p class="note">No recorded run in this copy of the site.</p>'; return; }
+  $("#runsub").textContent = `Recorded ${T.recorded || ""} against the lab: a kind cluster with simulated GPUs, the llm-d router, Kueue and LiteLLM. Nothing here is mocked up: each pane is the output of the command.`;
+  let at = 0, timer = null;
+  $("#steplist").innerHTML = steps.map((s, i) => `<li><button data-i="${i}"><span class="n">${i + 1}</span><span>${s[0]}<small>${s[1]}</small></span></button></li>`).join("");
+  const go = i => { at = (i + steps.length) % steps.length; $("#pane").innerHTML = `<div class="kick">${at + 1} · ${esc(steps[at][0])}</div>` + steps[at][2]();
+    [...$("#steplist").querySelectorAll("button")].forEach((b, j) => b.setAttribute("aria-current", j === at)); $("#prog").style.width = (100 * (at + 1) / steps.length) + "%"; };
+  const stop = () => { clearInterval(timer); timer = null; $("#play").textContent = "▶ Play"; };
+  $("#steplist").onclick = e => { const b = e.target.closest("button"); if (b) { stop(); go(+b.dataset.i); } };
+  $("#prev").onclick = () => { stop(); go(at - 1); }; $("#next").onclick = () => { stop(); go(at + 1); };
+  $("#play").onclick = () => { if (timer) return stop(); $("#play").textContent = "❚❚ Pause"; if (at === steps.length - 1) go(0);
+    timer = setInterval(() => at === steps.length - 1 ? stop() : go(at + 1), 5000); };
+  go(/#run-(\d)/.test(location.hash) ? +RegExp.$1 - 1 : 0);
+})();
+
+// ---- Numbers
+(function numbers() {
+  const r = T.report; if (!r) return;
+  const order = [["working", "working"], ["light_load", "light load"], ["spare_replica", "spare replica"], ["cold_model", "cold model"], ["unallocated", "unallocated"]];
+  const col = { working: "--c-working", light_load: "--c-light", spare_replica: "--c-spare", cold_model: "--c-cold", unallocated: "--c-unalloc" };
+  const pct = k => 100 * (r.hours[k] || 0) / r.gpu_hours;
+  $("#hoursnote").textContent = `${r.gpu_hours.toFixed(1)} GPU-hours across the lab's 8 GPUs`;
+  $("#stack").innerHTML = order.filter(([k]) => pct(k) > 0).map(([k, l]) => `<div style="flex:${pct(k)};background:var(${col[k]})" data-tip="${esc(l)}: ${(r.hours[k]).toFixed(1)} h, ${pct(k).toFixed(0)}%">${pct(k) >= 7 ? pct(k).toFixed(0) + "%" : ""}</div>`).join("");
+  $("#stacklegend").innerHTML = order.map(([k, l]) => `<span><i style="background:var(${col[k]})"></i>${l} ${pct(k).toFixed(0)}%</span>`).join("");
+  $("#stacktable").innerHTML = `<table><tr><th>Where</th><th class="num">GPU-hours</th><th class="num">Share</th></tr>${order.map(([k, l]) => `<tr><td>${l}</td><td class="num">${(r.hours[k] || 0).toFixed(1)}</td><td class="num">${pct(k).toFixed(0)}%</td></tr>`).join("")}</table>`;
+  $("#stack").addEventListener("mousemove", e => { const d = e.target.closest("[data-tip]"); d ? showTip(e, esc(d.dataset.tip)) : hideTip(); });
+  $("#stack").addEventListener("mouseleave", hideTip);
+})();
+(function chart() {
+  const svg = $("#chart"), s = (T.series || {})["lab/tail-a"]; if (!s || !s.length) { svg.outerHTML = '<p class="note">No series recorded.</p>'; return; }
+  const W = 520, H = 220, L = 44, R = 12, Tp = 16, B = 30, t0 = s[0][0], t1 = s[s.length - 1][0], max = Math.max(...s.map(p => p[1]), 0.1);
+  const x = t => L + (W - L - R) * (t - t0) / (t1 - t0 || 1), y = v => H - B - (H - B - Tp) * v / max;
+  const marks = []; for (const j of T.journal || []) for (const e of (j.entry.events || [])) if (e.event === "verified" && /tail-a/.test(e.step.target)) marks.push([+j.ts > 1e9 ? +j.ts : Date.parse(j.ts) / 1000, e.step.to === 0 ? "sleep" : "wake"]);
+  let h = `<line x1="${L}" y1="${H - B}" x2="${W - R}" y2="${H - B}" stroke="var(--line)"/>`;
+  for (const f of [0.5, 1]) h += `<line x1="${L}" y1="${y(max * f)}" x2="${W - R}" y2="${y(max * f)}" stroke="var(--line)" stroke-dasharray="2 4"/><text x="${L - 6}" y="${y(max * f) + 4}" font-size="11" fill="var(--mute)" text-anchor="end">${(max * f).toFixed(1)}</text>`;
+  h += `<text x="${L}" y="${H - 8}" font-size="11" fill="var(--mute)">${hm(t0)}</text><text x="${W - R}" y="${H - 8}" font-size="11" fill="var(--mute)" text-anchor="end">${hm(t1)} UTC</text><text x="${L - 6}" y="${H - B + 4}" font-size="11" fill="var(--mute)" text-anchor="end">0</text>`;
+  for (const [t, kind] of marks) if (t >= t0 && t <= t1) { const c = kind === "sleep" ? "warn" : "acc2"; h += `<line x1="${x(t)}" y1="${Tp}" x2="${x(t)}" y2="${H - B}" stroke="var(--${c})" stroke-width="1.5"/><text x="${x(t) - 4}" y="${Tp + 10 + (kind === "wake" ? 14 : 0)}" font-size="11" fill="var(--${c})" text-anchor="end">${kind}</text>`; }
+  h += `<path d="${s.map((p, i) => (i ? "L" : "M") + x(p[0]).toFixed(1) + " " + y(p[1]).toFixed(1)).join("")}" fill="none" stroke="var(--acc)" stroke-width="2" stroke-linejoin="round"/>`;
+  h += `<line id="cx" y1="${Tp}" y2="${H - B}" stroke="var(--mute)" stroke-width="1" visibility="hidden"/><circle id="cd" r="4" fill="var(--acc)" stroke="var(--bg)" stroke-width="2" visibility="hidden"/><rect x="${L}" y="${Tp}" width="${W - L - R}" height="${H - B - Tp}" fill="transparent" id="hit"/>`;
+  svg.innerHTML = h;
+  $("#seriesnote").textContent = `lab/tail-a, tokens per second: five requests every 20 minutes.${marks.length ? " Vertical lines are changes Tokengrid applied." : ""}${T.notes && T.notes.series ? " " + T.notes.series : ""}`;
+  $("#hit").addEventListener("mousemove", e => { const box = svg.getBoundingClientRect(), px = (e.clientX - box.left) * W / box.width;
+    let best = s[0]; for (const p of s) if (Math.abs(x(p[0]) - px) < Math.abs(x(best[0]) - px)) best = p;
+    for (const [id, a] of [["cx", { x1: x(best[0]), x2: x(best[0]) }], ["cd", { cx: x(best[0]), cy: y(best[1]) }]]) { const el = $("#" + id); el.setAttribute("visibility", "visible"); for (const k in a) el.setAttribute(k, a[k]); }
+    showTip(e, `${hm(best[0])} UTC<br><b>${best[1].toFixed(2)}</b> tokens/s`); });
+  $("#hit").addEventListener("mouseleave", () => { hideTip(); $("#cx").setAttribute("visibility", "hidden"); $("#cd").setAttribute("visibility", "hidden"); });
+})();
+
+// ---- Start: the command builder
+(function kiosk() {
+  const ids = ["k-prom", "k-ns", "k-kueue", "k-gw", "k-agent", "k-lab"], el = Object.fromEntries(ids.map(i => [i, $("#" + i)]));
+  const draw = () => { const lab = el["k-lab"].checked, P = lab ? "http://127.0.0.1:19090" : el["k-prom"].value.trim() || "http://prometheus:9090", NS = lab ? "lab" : el["k-ns"].value.trim() || "models";
+    el["k-prom"].disabled = el["k-ns"].disabled = lab;
+    const quota = el["k-kueue"].checked || lab ? " \\\n  --batch-quota " + (lab ? "batch/a100=NVIDIA-A100-SXM4-40GB" : "<queue>/<flavor>=<gpu type>") : "";
+    const agent = el["k-agent"].checked, blocks = [];
+    if (lab) blocks.push(["0 · Bring up the lab (Docker, kind, kubectl, helm, uv, Rust)", `git clone https://github.com/dshakes/tokengrid && cd tokengrid\nlab/up.sh\nkubectl -n lab port-forward deploy/prometheus 19090:9090 &\nalias tokengrid="cargo run --release --"`]);
+    else blocks.push(["0 · Install (Rust toolchain)", `cargo install --git https://github.com/dshakes/tokengrid tokengrid`]);
+    blocks.push(["1 · Check what it needs, see what is running", `tokengrid start --url ${P} --namespace ${NS}`]);
+    blocks.push(["2 · Where the reserved GPU-hours go", `tokengrid prom --url ${P} --hours 24`]);
+    blocks.push(["3 · Measure capacity, one model and GPU type at a time", lab ? `lab/sweep.sh mid\nmkdir -p curves\ntokengrid curve lab/.cache/sweep/mid --model lab/mid \\\n  --gpu-type NVIDIA-L40S > curves/mid.json` : `# a stepped load test with inference-perf (lab/sweep.sh shows how), then:\ntokengrid curve <sweep dir> --model <model> \\\n  --gpu-type <gpu type> > curves/<model>.json`]);
+    if (agent) blocks.push(["4 · Ask", `ant auth login   # or set ANTHROPIC_API_KEY\ntokengrid --curves curves ask "Which model wastes the most GPU time?" --url ${P}`]);
+    blocks.push([`${agent ? 5 : 4} · Let it run. It only proposes until you add --approve`, `tokengrid --curves curves --forecast-mins 30 --journal journal.jsonl${agent ? " --agent" : ""} \\\n  run --namespace ${NS} --prom ${P}${quota}`]);
+    if (el["k-gw"].checked || lab) blocks.push(["Route across providers through your gateway", `tokengrid route ${lab ? "lab/routes.json" : "routes.json"} --demand-tpm 2400 \\\n  --gateway gateway --namespace ${NS} --prom ${P}`]);
+    $("#cmds").innerHTML = blocks.map(([t, c]) => `<div><label>${esc(t)}</label>${code(c)}</div>`).join(""); };
+  ids.forEach(i => el[i].addEventListener("input", draw)); draw();
+})();
+
+// ---- Status
+$("#stat").innerHTML = `<tr><th>Piece</th><th>Today</th><th>Checked in</th><th>Not yet</th></tr>` + [
+  ["Observe", "Where reserved GPU-hours go, one or several clusters", "lab, CI", "Per-cluster breakdown"],
+  ["Measure", "Capacity curve per model and GPU type from a stepped load test", "lab, CI", "Real GPUs"],
+  ["Advise", "Replica counts from forecast demand; replay; step-by-step backtest", "lab, CI", "A learned forecast; llm-d's simulator as the twin"],
+  ["Act on GPUs", "Replicas, sleep and wake, Kueue quota, llm-d scorer weights, Dynamo replicas; verify and roll back", "lab (Dynamo: a stand-in type, no operator)", "Sleeping a bursty model and waking it in time, shown end to end; waking on a request nobody forecast"],
+  ["Providers", "Cheapest-first split, applied to a LiteLLM gateway", "lab, CI", "Reading provider usage and errors from the gateway"],
+  ["Global", "Placement across clusters and GPU types; what to reserve", "unit tests; lab with one cluster under two names", "Two real clusters; cover for losing one"],
+  ["Agent", "Proposes from evidence, gated by backtest; answers questions; runs the loop", "lab, live runs", "Agents that run the measurements"],
+  ["Controller", "Observe, advise, apply on a loop; proposes only without approval", "lab", "A hub that sites dial out to"],
+  ["Records", "Hash-chained journal; OpenTelemetry traces with gen_ai spans; MCP server", "lab", "A replicated event log"],
+].map(r => `<tr><td><b>${r[0]}</b></td><td>${r[1]}</td><td class="ok">${r[2]}</td><td class="no">${r[3]}</td></tr>`).join("");
+$("#rec").textContent = T.recorded ? `lab output recorded ${T.recorded}` : "";
+</script>
+</body>
+</html>

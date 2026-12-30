@@ -80,3 +80,37 @@ echo "gateway e2e ok"
   $BIN mcp --url http://127.0.0.1:19090 > lab/.cache/mcp.jsonl
 grep -q '"fleet_report"' lab/.cache/mcp.jsonl && grep -q '"replica_advice"' lab/.cache/mcp.jsonl
 echo "mcp e2e ok"
+
+# Router and Dynamo targets: one scorer weight in the llm-d endpoint picker, one service in a
+# DynamoGraphDeployment (a stand-in type: the lab runs no Dynamo operator).
+$BIN set dgd/vllm/decode=2 epp/hot-epp/prefix-cache-scorer=4 --namespace lab \
+  --prom http://127.0.0.1:19090 --settle 30 --approve > lab/.cache/set.json
+[ "$(kubectl -n lab get dynamographdeployment vllm -o jsonpath='{.spec.services.decode.replicas}')" = 2 ] ||
+  { echo "Dynamo service was not scaled" >&2; exit 1; }
+kubectl -n lab get configmap hot-epp -o jsonpath='{.data.default-plugins\.yaml}' |
+  grep -A1 'pluginRef: prefix-cache-scorer' | grep -q 'weight: 4' || { echo "scorer weight was not set" >&2; exit 1; }
+kubectl -n lab rollout status deploy/hot-epp --timeout=120s > /dev/null
+echo "router and dynamo e2e ok"
+
+# Forecast backtest gives a verdict (exit 4: demand arrived that the forecast did not size for).
+$BIN --advise lab/.cache/no-curves --forecast-mins 5 --season-mins 20 --backtest prom \
+  --url http://127.0.0.1:19090 --hours 0.5 > lab/.cache/backtest.json || [ $? = 4 ]
+grep -q '"regressions"' lab/.cache/backtest.json
+
+# Guided start finds the lab's models; placement writes one plan per cluster name.
+$BIN start --url http://127.0.0.1:19090 --namespace lab < /dev/null > lab/.cache/start.txt
+grep -q 'lab/hot' lab/.cache/start.txt
+$BIN place --url east=http://127.0.0.1:19090 --url west=http://127.0.0.1:19090 \
+  --prices lab/prices.example.json --out lab/.cache/plans > /dev/null
+[ -s lab/.cache/plans/east.json ] && [ -s lab/.cache/plans/west.json ]
+echo "forecast, start and place e2e ok"
+
+# Wake: a slept model with demand is planned back up, even while the metrics still show it
+# holding its GPU (they lag the cluster by a step or two).
+$BIN set mid=0 --namespace lab --prom http://127.0.0.1:19090 --settle 5 --approve > /dev/null
+$BIN --curves lab/.cache/no-curves run --once --hours 0.25 --max-changes 9 --namespace lab \
+  --prom http://127.0.0.1:19090 > lab/.cache/wake.json
+python3 -c 'import json,sys; s=[x for x in json.load(open("lab/.cache/wake.json"))["steps"] if x["target"]=="mid"]; sys.exit(0 if s and s[0]["from"]==0 and s[0]["to"]>=1 else "no wake planned for the slept model")'
+$BIN set mid=1 --namespace lab --prom http://127.0.0.1:19090 --settle 5 --approve > /dev/null
+echo "wake e2e ok"
+

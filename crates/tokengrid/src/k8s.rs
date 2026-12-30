@@ -7,6 +7,12 @@
 //! - `gateway/<name>/<route>`: a route's weight in the `LiteLLM` configuration
 //!   held as JSON in `ConfigMap` `<name>`, key `config.yaml`. `LiteLLM` reads
 //!   it at startup, so a change restarts Deployment `<name>`.
+//! - `epp/<name>/<plugin>`: a scorer's weight in the llm-d router's
+//!   `EndpointPickerConfig`, held in `ConfigMap` `<name>`. Restarts Deployment `<name>`.
+//! - `dgd/<name>/<service>`: replicas of one service in a Dynamo
+//!   `DynamoGraphDeployment`.
+
+use std::fmt::Write as _;
 
 use anyhow::{Context, Result, bail};
 use k8s_openapi::api::apps::v1::{Deployment, ReplicaSet};
@@ -67,6 +73,21 @@ impl Deployments {
             .map(Some)
     }
 
+    /// The Deployment a pod that no longer exists belonged to, when it is still there.
+    ///
+    /// ponytail: reads it from the `<deployment>-<hash>-<hash>` pod name. A
+    /// workload named any other way needs an explicit `--target`.
+    ///
+    /// # Errors
+    /// On an API failure.
+    pub async fn slept_owner(&self, pod: &str) -> Result<Option<String>> {
+        let mut parts = pod.rsplitn(3, '-');
+        let (Some(_), Some(_), Some(name)) = (parts.next(), parts.next(), parts.next()) else {
+            return Ok(None);
+        };
+        Ok(self.api().get_opt(name).await?.map(|_| name.to_owned()))
+    }
+
     /// Proves this identity can read Deployments in the namespace.
     ///
     /// # Errors
@@ -110,6 +131,35 @@ fn weight<'a>(config: &'a mut serde_json::Value, route: &str) -> Option<&'a mut 
         .iter_mut()
         .find(|m| m["model_info"]["id"] == route)?
         .pointer_mut("/litellm_params/weight")
+}
+
+/// Line number and value of `plugin`'s weight in an `EndpointPickerConfig`.
+/// Works on the text, so comments and layout survive a change.
+fn scorer_weight(config: &str, plugin: &str) -> Option<(usize, i32)> {
+    let mut lines = config.lines().enumerate();
+    lines.find(|(_, l)| {
+        l.trim()
+            .strip_prefix("- pluginRef:")
+            .is_some_and(|r| r.trim() == plugin)
+    })?;
+    lines
+        .take_while(|(_, l)| !l.trim_start().starts_with("- "))
+        .find_map(|(i, l)| Some((i, l.trim().strip_prefix("weight:")?.trim().parse().ok()?)))
+}
+
+fn with_scorer_weight(config: &str, plugin: &str, n: i32) -> Option<String> {
+    let (at, _) = scorer_weight(config, plugin)?;
+    let mut out = String::with_capacity(config.len());
+    for (i, line) in config.lines().enumerate() {
+        if i == at {
+            out.push_str(&line[..line.len() - line.trim_start().len()]);
+            let _ = write!(out, "weight: {n}");
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    Some(out)
 }
 
 /// Kubernetes writes a quantity as a number or a string.
@@ -192,6 +242,10 @@ impl Deployments {
             .with_context(|| format!("writing gateway {name} configuration"))?;
         // ponytail: restarts the whole gateway for one weight. A gateway with a
         // live configuration API would not need this.
+        self.restart(name).await
+    }
+
+    async fn restart(&self, name: &str) -> Result<()> {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
@@ -200,7 +254,92 @@ impl Deployments {
         self.api()
             .patch(name, &PatchParams::default(), &Patch::Merge(&restart))
             .await
-            .with_context(|| format!("restarting gateway {name}"))?;
+            .with_context(|| format!("restarting deployment {name}"))?;
+        Ok(())
+    }
+}
+
+impl Deployments {
+    fn configmaps(&self) -> Api<ConfigMap> {
+        Api::namespaced(self.client.clone(), &self.namespace)
+    }
+
+    async fn get_scorer(&self, name: &str, plugin: &str) -> Result<i32> {
+        let cm = self
+            .configmaps()
+            .get(name)
+            .await
+            .with_context(|| format!("configmap {name}"))?;
+        cm.data
+            .iter()
+            .flatten()
+            .find_map(|(_, body)| scorer_weight(body, plugin))
+            .map(|(_, n)| n)
+            .with_context(|| format!("router {name} has no weighted scorer {plugin}"))
+    }
+
+    async fn set_scorer(&self, name: &str, plugin: &str, n: i32) -> Result<()> {
+        let mut cm = self
+            .configmaps()
+            .get(name)
+            .await
+            .with_context(|| format!("configmap {name}"))?;
+        let mut changed = false;
+        for body in cm.data.iter_mut().flatten().map(|(_, body)| body) {
+            if let Some(new) = with_scorer_weight(body, plugin, n) {
+                *body = new;
+                changed = true;
+            }
+        }
+        if !changed {
+            bail!("router {name} has no weighted scorer {plugin}");
+        }
+        self.configmaps()
+            .replace(name, &PostParams::default(), &cm)
+            .await
+            .with_context(|| format!("writing router {name} configuration"))?;
+        // ponytail: restarts the endpoint picker so it reads the file again.
+        self.restart(name).await
+    }
+
+    fn graphs(&self) -> Api<DynamicObject> {
+        let gvk = GroupVersionKind::gvk("nvidia.com", "v1alpha1", "DynamoGraphDeployment");
+        Api::namespaced_with(
+            self.client.clone(),
+            &self.namespace,
+            &ApiResource::from_gvk_with_plural(&gvk, "dynamographdeployments"),
+        )
+    }
+
+    async fn get_graph(&self, name: &str, service: &str) -> Result<i32> {
+        let g = self
+            .graphs()
+            .get(name)
+            .await
+            .with_context(|| format!("DynamoGraphDeployment {name}"))?;
+        g.data["spec"]["services"][service]
+            .get("replicas")
+            .and_then(as_count)
+            .with_context(|| {
+                format!("DynamoGraphDeployment {name} has no replicas for service {service}")
+            })
+    }
+
+    async fn set_graph(&self, name: &str, service: &str, n: i32) -> Result<()> {
+        let mut g = self
+            .graphs()
+            .get(name)
+            .await
+            .with_context(|| format!("DynamoGraphDeployment {name}"))?;
+        *g.data["spec"]["services"][service]
+            .get_mut("replicas")
+            .with_context(|| {
+                format!("DynamoGraphDeployment {name} has no replicas for service {service}")
+            })? = n.into();
+        self.graphs()
+            .replace(name, &PostParams::default(), &g)
+            .await
+            .with_context(|| format!("setting DynamoGraphDeployment {name}/{service} to {n}"))?;
         Ok(())
     }
 }
@@ -210,6 +349,8 @@ impl Adapter for Deployments {
         match target.split('/').collect::<Vec<_>>()[..] {
             ["clusterqueue", queue, flavor] => self.get_quota(queue, flavor).await,
             ["gateway", name, route] => self.get_weight(name, route).await,
+            ["epp", name, plugin] => self.get_scorer(name, plugin).await,
+            ["dgd", name, service] => self.get_graph(name, service).await,
             [_] => self.replicas(target).await,
             _ => bail!("unknown target {target}"),
         }
@@ -222,6 +363,8 @@ impl Adapter for Deployments {
         match target.split('/').collect::<Vec<_>>()[..] {
             ["clusterqueue", queue, flavor] => self.set_quota(queue, flavor, n).await,
             ["gateway", name, route] => self.set_weight(name, route, n).await,
+            ["epp", name, plugin] => self.set_scorer(name, plugin, n).await,
+            ["dgd", name, service] => self.set_graph(name, service, n).await,
             [_] => self.set_replicas(target, n).await,
             _ => bail!("unknown target {target}"),
         }
@@ -266,6 +409,20 @@ mod tests {
             q.pointer("/spec/resourceGroups/0/flavors/1/resources/1/nominalQuota"),
             Some(&3.into())
         );
+    }
+
+    #[test]
+    fn changes_one_scorer_weight_and_nothing_else() {
+        let config = "plugins:\n- type: prefix-cache-scorer\nschedulingProfiles:\n- name: default\n  plugins:\n  - pluginRef: queue-scorer\n    weight: 2 \n  # keep me\n  - pluginRef: prefix-cache-scorer\n    weight: 3\n  - pluginRef: unweighted\n";
+        assert_eq!(
+            scorer_weight(config, "prefix-cache-scorer").map(|w| w.1),
+            Some(3)
+        );
+        assert_eq!(scorer_weight(config, "queue-scorer").map(|w| w.1), Some(2));
+        assert!(scorer_weight(config, "unweighted").is_none());
+        assert!(scorer_weight(config, "cache-scorer").is_none());
+        let new = with_scorer_weight(config, "prefix-cache-scorer", 5).unwrap();
+        assert_eq!(new, config.replace("weight: 3", "weight: 5"));
     }
 
     #[test]

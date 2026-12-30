@@ -186,8 +186,9 @@ pub async fn fetch(base: &str, hours: f64, le: &str) -> Result<Queried> {
         .duration_since(std::time::UNIX_EPOCH)?
         .as_secs();
     let end = i64::try_from(now)? / STEP_SECS * STEP_SECS;
+    // Whole steps back from `end`, so the last point is at `end` and not up to a step before it.
     #[allow(clippy::cast_possible_truncation)]
-    let start = end - (hours * 3600.0) as i64;
+    let start = end - (hours * 3600.0 / STEP_SECS as f64).ceil() as i64 * STEP_SECS;
 
     let run = async |query: String| -> Result<Vec<Series>> {
         let mut req = client.get(url.clone()).query(&[
