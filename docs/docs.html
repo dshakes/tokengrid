@@ -241,6 +241,7 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
   --namespace models --prom $PROM --approve</pre></div>
   <ul>
     <li>One such change per target per cycle. The next full cycle is what scales back down.</li>
+    <li>The forecast learns only from traffic that was served. A model left asleep while its requests fail leaves no trace in the model server's metrics, and once that history ages out it is never woken by forecast again. Give every model that sleeps a <code>--wake-on</code> query on the gateway in front of it.</li>
     <li>At most <code>--react-max</code> (default 2) replicas above the count it first found, and never a Deployment that an HPA or KEDA scales: steer those with <code>hpa/</code> and <code>keda/</code> targets.</li>
     <li>Requests that arrive while a model wakes still fail or wait at your gateway. Tokengrid holds no requests.</li>
     <li>A Deployment that an HPA or KEDA scales is skipped; set their bounds instead. Where the Dynamo Planner scales a graph, do not give Tokengrid that graph's replicas: the Planner's latency targets are fixed when the graph is profiled (Dynamo does not allow changing them on a running deployment), so there is no bound for Tokengrid to move.</li>

@@ -2,7 +2,8 @@
 # Sleep-and-wake soak: the controller, with approval, on a model used for one minute
 # in every 40 (lab/xc/burst.yaml in the west cluster). Passes only if the model was put
 # to sleep, was awake again before its next burst, and every request got an answer.
-# Needs `lab/xc.sh up`, burst.yaml applied at least 45 minutes ago, and takes 55 minutes.
+# Needs `lab/xc.sh up`, and the burst model awake through at least one burst in the last hour
+# (the forecast learns only from traffic that was served). Takes 55 minutes.
 set -eu
 cd "$(dirname "$0")"
 export KUBECONFIG="$PWD/.kubeconfig-west"

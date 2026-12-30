@@ -19,7 +19,19 @@ pub const Q_GPU: &str = "avg_over_time(DCGM_FI_DEV_GPU_UTIL[5m]) \
      or avg_over_time(DCGM_FI_DEV_GPU_UTIL_RATIO[5m]) * 100";
 /// A model server that has never served a request exposes no token counter, so
 /// fall back to a gauge it always exposes. Without this its GPU reads as unallocated.
+///
+/// A server that creates the counter on its first request shows it already above
+/// zero, and `increase` cannot see tokens from before a series' first sample: the
+/// first burst after every wake went uncounted, so the model was never woken for the
+/// next one. The second term adds a newborn counter's first value, and only when the
+/// pod was being scraped before the counter appeared, so a long-running server that
+/// is scraped for the first time does not have its lifetime total read as one step.
 pub const Q_TOKENS: &str = "sum by (pod, model_name) (increase(vllm:generation_tokens_total[5m])) \
+     + (sum by (pod, model_name) ((min_over_time(vllm:generation_tokens_total[5m]) \
+          unless vllm:generation_tokens_total offset 5m) \
+          and on (pod) (max by (pod) (count_over_time(vllm:num_requests_running[5m])) \
+            > max by (pod) (count_over_time(vllm:generation_tokens_total[5m])))) \
+        or sum by (pod, model_name) (increase(vllm:generation_tokens_total[5m])) * 0) \
      or sum by (pod, model_name) (vllm:num_requests_running) * 0";
 pub const Q_TTFT_ALL: &str = "sum by (pod) (increase(vllm:time_to_first_token_seconds_count[5m]))";
 

@@ -94,5 +94,11 @@
   "The fast path had no ceiling.",
   "Pods that were ready and still queueing would gain a replica every cycle, and it would add replicas to a Deployment an autoscaler owns.",
   "At most `--react-max` above the count first found (unit test); autoscaled Deployments are skipped (live drill in `lab/react.sh`). A floor above its ceiling is refused before it is written (unit test)."
+ ],
+ [
+  "Found in a soak",
+  "The first burst after every wake was invisible.",
+  "A server that creates its token counter on the first request shows it already above zero, and Prometheus cannot see tokens from before a series' first sample. A woken model's burst went uncounted, so it was not woken for the next one. An earlier soak passed only because its history came from a long-running pod.",
+  "The token query adds a newborn counter's first value, only when the pod was already being scraped. On the recorded data it reads the 155 tokens the old query missed."
  ]
 ]
