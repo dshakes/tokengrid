@@ -32,5 +32,8 @@
  },
  "soak": "55-minute soak, one burst every 40 minutes: asleep **31** of 54 minutes, woken **11 minutes** before the burst, **0** of 5 requests failed.",
  "soakDoc": "A model used for one minute in every 40 was left to the controller for 55 minutes. It slept at 15:25, was woken at 15:45 ahead of the 15:56 burst, and slept again at 16:05: asleep 31 of 54 minutes, 0 of 5 requests failed. It also slept and woke once in its first three minutes before settling. A 20-minute period is never slept, because the forecast's slack covers the whole period. `lab/soak.sh` repeats it.",
- "measure": "The agent can run this itself: told that `tail-a` had no curve, it ran the load test, got **214** tokens/s on L40S, saved the curve and changed nothing else (6 turns, 27,075 tokens)."
+ "measure": "The agent can run this itself: told that `tail-a` had no curve, it ran the load test, got **214** tokens/s on L40S, saved the curve and changed nothing else (6 turns, 27,075 tokens).",
+ "fleetDoc": "One run against the two lab clusters: the agent set the gateway weights from 50 : 50 to 100 : 0, then took the east copy from 2 replicas to 1 and the west copy from 1 to 0. Four changes in two clusters, each verified, in 9 turns and 51,194 tokens.",
+ "investigate": "Run on a real rollback in the lab (a scale-up with no free GPU), the investigator read the journal and the pods, named the missing A100 as the likely cause, said what it could not confirm, and proposed one next step. 4 turns, 20,867 tokens, no change attempted.",
+ "reactDoc": "With both stand-in providers at zero and the gateway quiet, the provider stayed asleep for 45 seconds; once requests for `chat` reached the gateway it was awake and ready 6 seconds later in two runs and 30 in a third. Twenty-four clients on a model that serves eight at a time got a second replica 27 seconds after the flood began. `lab/react.sh` repeats it."
 }

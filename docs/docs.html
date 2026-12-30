@@ -131,6 +131,9 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
   --measure-cmd lab/measure.sh --every 900 --namespace lab --prom $PROM --approve</pre></div>
   <p>The program is yours and is run as <code>PROGRAM &lt;model&gt; &lt;gpu_type&gt;</code> with no shell. Both names must already appear in the metrics, and the output must be a curve for that pair. <a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0003-the-agent-may-run-a-measurement.md">Why, and the limits</a>. If the evidence looks wrong, the agent can also read the same checks as <code>doctor</code>.</p>
   <p>The agent holds no cluster credentials and cannot name an arbitrary resource. Why it may write at all: <a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0002-the-agent-acts-through-a-gate.md">ADR 0002</a>.</p>
+  <h3 id="investigate">When something was rolled back</h3>
+  <p><code>investigate</code> runs the same agent with a gate that allows no change. It reads the journal, the pods of each workload involved (phase, why a container waits, the scheduler's message for a pod it cannot place), latency and the fleet report, then reports the cause with its evidence and one proposed next step.</p>
+  <p id="investigate-fact" class="callout"></p>
   <h3>Limits and cost</h3>
   <p>The agent calls <code>claude-opus-5-6</code>. <code>--agent-max-tokens</code> (default 150,000) and <code>--turns</code> (default 24) are hard ceilings for one run. The recorded lab run used 8 turns and 38,797 tokens.</p>
   <h3>Other ways to use the model</h3>
@@ -145,6 +148,7 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
   <div class="tablewrap"><table>
     <tr><th>You want to</th><th>Command</th><th>Writes?</th></tr>
     <tr><td>Check what Tokengrid needs</td><td><code>doctor --url $P --namespace &lt;ns&gt;</code></td><td>No</td></tr>
+    <tr><td>Write the scrape config you are missing</td><td><code>onboard --namespace &lt;ns&gt; --out fixes/</code></td><td>Files only; applies nothing</td></tr>
     <tr><td>A guided first run</td><td><code>start --url $P --namespace &lt;ns&gt;</code></td><td>No</td></tr>
     <tr><td>See where GPU-hours go</td><td><code>prom --url $P --hours 24</code></td><td>No</td></tr>
     <tr><td>Fit a capacity curve</td><td><code>curve &lt;report dir&gt; --model &lt;m&gt; --gpu-type &lt;t&gt;</code></td><td>No</td></tr>
@@ -156,6 +160,10 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
     <tr><td>Run the loop without an agent</td><td><code>run --namespace &lt;ns&gt; --prom $P --approve</code></td><td>With <code>--approve</code></td></tr>
     <tr><td>Give the agent a goal</td><td><code>operate "&lt;goal&gt;" --namespace &lt;ns&gt; --prom $P --approve</code></td><td>With <code>--approve</code></td></tr>
     <tr><td>Keep the agent operating</td><td>add <code>--every 600</code></td><td>With <code>--approve</code></td></tr>
+    <tr><td>Give the agent a goal across clusters</td><td><code>operate-fleet "&lt;goal&gt;" --cluster east=&lt;kubeconfig&gt;,$P1 --cluster west=&lt;kubeconfig&gt;,$P2 --namespace &lt;ns&gt; --approve</code></td><td>With <code>--approve</code></td></tr>
+    <tr><td>Find out why a change was rolled back</td><td><code>investigate --namespace &lt;ns&gt; --prom $P</code></td><td>Never</td></tr>
+    <tr><td>React between cycles</td><td>add <code>--react 15</code> and <code>--wake-on &lt;target&gt;=&lt;PromQL&gt;</code> to <code>run</code></td><td>With <code>--approve</code></td></tr>
+    <tr><td>See what the gateway sent to each provider</td><td><code>providers --url $P</code></td><td>No</td></tr>
     <tr><td>Ask a question</td><td><code>ask "&lt;question&gt;" --url $P</code></td><td>No</td></tr>
     <tr><td>Split traffic across providers</td><td><code>route routes.json --demand-tpm 2400 --gateway &lt;name&gt; --namespace &lt;ns&gt; --prom $P --approve</code></td><td>With <code>--approve</code></td></tr>
     <tr><td>Place models across clusters</td><td><code>place --url east=$P1 --url west=$P2 --prices prices.json --out plans/</code></td><td>No</td></tr>
@@ -206,9 +214,12 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
     <tr><td>Kueue</td><td><code>clusterqueue/&lt;queue&gt;/&lt;flavor&gt;</code></td><td>GPUs in the ClusterQueue's quota for that flavor</td><td>Lowering a quota does not evict jobs already admitted</td></tr>
     <tr><td>llm-d router</td><td><code>epp/&lt;name&gt;/&lt;plugin&gt;</code></td><td>One scorer's weight in the endpoint picker's configuration</td><td>Restarts the picker</td></tr>
     <tr><td>NVIDIA Dynamo</td><td><code>dgd/&lt;name&gt;/&lt;service&gt;</code></td><td>Replicas of one service in a DynamoGraphDeployment (<code>v1beta1</code> where served, else <code>v1alpha1</code>)</td><td>The Dynamo operator reconciles it</td></tr>
+    <tr><td>Kubernetes HPA</td><td><code>hpa/&lt;name&gt;/min</code>, <code>hpa/&lt;name&gt;/max</code></td><td>The autoscaler's lower or upper bound</td><td>The HPA keeps scaling inside the bounds</td></tr>
+    <tr><td>KEDA</td><td><code>keda/&lt;name&gt;/min</code>, <code>keda/&lt;name&gt;/max</code></td><td><code>minReplicaCount</code> or <code>maxReplicaCount</code> of a ScaledObject</td><td>KEDA keeps scaling inside the bounds</td></tr>
     <tr><td>LiteLLM gateway</td><td><code>gateway/&lt;name&gt;/&lt;route&gt;</code></td><td>A route's weight, for a provider or a cluster</td><td>Restarts the gateway</td></tr>
   </table></div>
-  <p>Tokengrid does not replace any of these. If llm-d or Dynamo ships its own planner, the adapter drives that instead.</p>
+  <p>Tokengrid does not replace any of these. Where an autoscaler owns a model's replicas, name its bound as the model's target and the plan sets the floor from the forecast while the autoscaler handles bursts above it:</p>
+  <div class="codebox"><pre>tokengrid --curves curves/ run --target lab/hot=keda/hot/min --namespace models --prom $PROM --approve</pre></div>
 </section>
 
 <section id="forecast" data-group="Guides">
@@ -220,8 +231,18 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
     <li>Set <code>--forecast-mins</code> longer than a model takes to load.</li>
     <li>A period shorter than about half an hour never sleeps: the slack either side of each burst covers the whole period.</li>
     <li>A first-ever burst is a surprise. <code>--backtest</code> reports it as a regression, and the gate then refuses to sleep that model.</li>
-    <li>Nothing wakes a model on a request nobody forecast. That needs a signal from the request path, which Tokengrid does not sit in.</li>
   </ul>
+  <h3 id="react">Between cycles</h3>
+  <p>The plan works in five-minute steps. <code>--react</code> adds a check every few seconds that only ever adds capacity: one more replica for a model whose requests have queued for 30 seconds, and a wake for a sleeping target when your query says requests are arriving for it.</p>
+  <div class="codebox"><pre>tokengrid --curves curves/ --forecast-mins 15 run --react 15 \
+  --wake-on 'chat=sum(increase(litellm_proxy_total_requests_metric_total{requested_model="chat"}[1m]))' \
+  --namespace models --prom $PROM --approve</pre></div>
+  <ul>
+    <li>One such change per target per cycle. The next full cycle is what scales back down.</li>
+    <li>Requests that arrive while a model wakes still fail or wait at your gateway. Tokengrid holds no requests.</li>
+    <li>If KEDA, llm-d's autoscaler or the Dynamo Planner already reacts for a model, leave this off for it and set their bounds instead.</li>
+  </ul>
+  <p id="react-fact" class="callout"></p>
   <p id="soak-fact" class="callout"></p>
 </section>
 
@@ -234,7 +255,12 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
 KUBECONFIG=west tokengrid apply plans/west.json --namespace models --prom $P_WEST --approve
 KUBECONFIG=east tokengrid set gateway/gw/west=100 gateway/gw/east=0 --namespace models --prom $P_EAST --approve
 KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAST --approve</pre></div>
-  <p>Placement is greedy and plans no cover for losing a cluster. There is no hub server: plans are files.</p>
+  <p>Or give the whole move to the agent. It gets the placement as steps in that order, applies each in its own cluster and verifies it against that cluster's latency. A rollback anywhere stops changes everywhere.</p>
+  <div class="codebox"><pre>tokengrid --curves curves/ operate-fleet "Serve chat where a token is cheapest" \
+  --cluster east=east.kubeconfig,$P_EAST --cluster west=west.kubeconfig,$P_WEST \
+  --gateway east:gw=chat --prices prices.json --namespace models --approve</pre></div>
+  <p>Placement is greedy and plans no cover for losing a cluster. The process can reach every cluster you name, so give it a namespaced Role in each: <a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0004-one-agent-run-may-write-to-several-clusters.md">ADR 0004</a>.</p>
+  <p id="fleet-fact" class="callout"></p>
   <p id="xc-fact" class="callout"></p>
 </section>
 
@@ -258,7 +284,7 @@ helm -n &lt;your models&gt; install tokengrid deploy/chart \
     <tr><td><code>journal.persistentVolumeClaim</code></td><td>empty</td><td>Keep the journal across restarts.</td></tr>
   </table></div>
   <h3>What it is allowed to do</h3>
-  <p>In its namespace: read pods and replica sets, patch Deployments and their scale, update ConfigMaps and DynamoGraphDeployments. With <code>rbac.kueue</code>: update ClusterQueues. It cannot delete anything, create pods or read Secrets. Kubernetes cannot narrow <code>update</code> to single objects, so the ConfigMap rule covers every ConfigMap in the namespace.</p>
+  <p>In its namespace: read and list pods, read replica sets, patch Deployments and their scale, update ConfigMaps and DynamoGraphDeployments. With <code>rbac.kueue</code>: update ClusterQueues. With <code>rbac.autoscalers</code>: patch HPAs and KEDA ScaledObjects. It cannot delete anything, create pods or read Secrets. Kubernetes cannot narrow <code>update</code> to single objects, so the ConfigMap rule covers every ConfigMap in the namespace.</p>
 </section>
 
 <section id="records" data-group="Guides">
@@ -280,6 +306,7 @@ helm -n &lt;your models&gt; install tokengrid deploy/chart \
     <tr><td><code>lab/sweep.sh &lt;service&gt;</code></td><td>Stepped load test with inference-perf; feeds <code>curve</code>.</td><td>No</td></tr>
     <tr><td><code>lab/xc.sh</code></td><td>A second cluster with a different GPU type and the real Dynamo operator; measures, places, and moves a model across the two.</td><td>No</td></tr>
     <tr><td><code>lab/soak.sh</code></td><td>The controller with approval on a model used one minute in forty: it must sleep, be awake for the next burst, and lose no request.</td><td>No</td></tr>
+    <tr><td><code>lab/react.sh</code></td><td>The fast path: a sleeping provider stays asleep while the gateway is quiet and is woken when requests arrive; a flooded model gets a second replica without waiting for the cycle.</td><td>No</td></tr>
     <tr><td><code>lab/rollback.sh</code></td><td>Overloads a model, tells the agent to shrink it anyway, and requires the rollback, no further change, and a dry run on the next cycle.</td><td>No (calls the Claude API)</td></tr>
   </table></div>
 </section>
@@ -324,7 +351,7 @@ document.getElementById("filter").oninput = (e) => {
   secs.forEach((s, i) => { const hit = !q || s.textContent.toLowerCase().includes(q); s.classList.toggle("hide", !hit); links[i].classList.toggle("hide", !hit); });
 };
 const F = (window.TG || {}).facts || {};
-[["soak-fact", F.soakDoc], ["xc-fact", F.xcDoc]].forEach(([id, text]) => { const el = document.getElementById(id); if (text) el.innerHTML = "<b>In the lab.</b> " + text.replace(/`([^`]+)`/g, "<code>$1</code>"); else el.remove(); });
+[["soak-fact", F.soakDoc], ["xc-fact", F.xcDoc], ["fleet-fact", F.fleetDoc], ["react-fact", F.reactDoc], ["investigate-fact", F.investigate]].forEach(([id, text]) => { const el = document.getElementById(id); if (text) el.innerHTML = "<b>In the lab.</b> " + text.replace(/`([^`]+)`/g, "<code>$1</code>"); else el.remove(); });
 window.addCopy(document);
 </script>
 </body>

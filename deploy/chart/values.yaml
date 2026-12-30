@@ -28,6 +28,8 @@ rbac:
   configmaps: true
   # Dynamo graph services.
   dynamo: true
+  # Autoscaler bounds (HPA and KEDA min/max); needed only with hpa/ or keda/ targets.
+  autoscalers: false
   # Kueue ClusterQueue quotas are cluster-scoped; needed only with --batch-quota.
   kueue: false
 

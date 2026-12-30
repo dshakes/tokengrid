@@ -65,6 +65,23 @@ The agent reads the fleet, its own earlier runs and live latency, then changes o
 
 Why the agent may write at all, and what bounds it: [ADR 0002](docs/adr/0002-the-agent-acts-through-a-gate.md).
 
+Three more ways to use it:
+
+```sh
+# one goal across clusters: grow, move the gateway weights, shrink, each verified where it was made
+tokengrid --curves curves/ operate-fleet "Serve chat where a token is cheapest" \
+  --cluster east=east.kubeconfig,$P_EAST --cluster west=west.kubeconfig,$P_WEST \
+  --gateway east:gw=chat --prices prices.json --namespace models --approve
+
+# why was that rolled back? reads the journal and the pods; can change nothing
+tokengrid --journal journal.jsonl investigate --namespace models --prom $P
+
+# between five-minute cycles: add a replica when requests queue, wake on a gateway signal
+tokengrid --curves curves/ run --react 15 --wake-on 'chat=<PromQL>' --namespace models --prom $P --approve
+```
+
+Where KEDA or an HPA already scales a model, give Tokengrid the bound instead of the replicas (`--target lab/hot=keda/hot/min`): it sets the floor from the forecast and the autoscaler reacts above it. Decisions: [ADR 0004](docs/adr/0004-one-agent-run-may-write-to-several-clusters.md), [ADR 0005](docs/adr/0005-a-fast-path-between-cycles.md).
+
 <p align="center"><img src="docs/assets/fleet.gif" alt="The lab's eight GPUs before and after the agent's cycle" width="860"></p>
 
 ## Try it (no GPUs needed)
@@ -116,6 +133,7 @@ Nothing changes a cluster without `--approve`. Without it, every command prints 
 | `lab/xc.sh` | A second cluster with a different GPU type and the real Dynamo operator: measure, place, and move a model across the two. |
 | `lab/soak.sh` | A model used one minute in forty is slept, is awake for its next burst, and loses no request. |
 | `lab/measure.sh` | The program the agent runs to measure a model it cannot size (`operate --measure-cmd lab/measure.sh`). |
+| `lab/react.sh` | The fast path: a sleeping provider is woken when requests reach the gateway, and a flooded model gets a second replica without waiting for the cycle. |
 | `lab/rollback.sh` | The agent, told to shrink an overloaded model, is rolled back, gets no further change, and the next cycle is a dry run. |
 
 ## Against your cluster
@@ -152,15 +170,15 @@ It expects the NVIDIA DCGM exporter and vLLM metrics in Prometheus. Label names 
 | Observe | Where reserved GPU-hours go, one or several clusters | lab, CI | Per-cluster breakdown |
 | Measure | Capacity curve per model and GPU type | lab | Real GPUs |
 | Advise | Replicas from forecast demand; replay; backtest | lab, CI | A learned forecast; llm-d's simulator as the twin |
-| Act on GPUs | Replicas, sleep and wake, Kueue quota, llm-d scorer weights, Dynamo service replicas; verify and roll back | lab, CI; Dynamo against the real 1.4.2 operator with its mocker engine | Waking on a request nobody forecast; Dynamo serving on GPUs |
-| Providers | Cheapest-first split, applied to a LiteLLM gateway | lab, CI | Reading provider usage and errors |
-| Global | Placement across clusters and GPU types; what to reserve | lab with two clusters: measured, placed, applied, traffic moved | Cover for losing a cluster; a hub that pushes plans |
-| Agent | Operates toward a goal, one gated and verified change at a time; reads its earlier runs; can run your load test; answers questions | lab, live runs: a rollback, a two-cycle continuous run, its own load test, and a run from inside the cluster; the gate in unit tests | Continuous mode run for days; one agent run across clusters |
+| Act on GPUs | Replicas, sleep and wake, Kueue quota, llm-d scorer weights, Dynamo service replicas, HPA and KEDA bounds; a fast path between cycles for queues and wake-on-request; verify and roll back | lab, CI; Dynamo against the real 1.4.2 operator with its mocker engine; the fast path and an HPA floor live in the lab | KEDA bounds against a real KEDA; Dynamo Planner targets; Dynamo serving on GPUs |
+| Providers | Cheapest-first split, applied to a LiteLLM gateway; requests, failures and tokens per provider read from the gateway's metrics | lab, CI | Provider billing APIs; gateways other than LiteLLM |
+| Global | Placement across clusters and GPU types; what to reserve | lab with two clusters: measured, placed, applied, traffic moved | Cover for losing a cluster; a hub that runs in a cluster |
+| Agent | Operates toward a goal in one cluster or across several, one gated and verified change at a time; investigates a rollback without being able to change anything; reads its earlier runs; can run your load test; answers questions | lab, live runs: a rollback, a two-cycle continuous run, its own load test, a run from inside the cluster, one run that moved a model across two clusters, and an investigation of a real rollback; the gate in unit tests | Continuous mode run for days; measurement from inside the cluster |
 | Deploy | Non-root image pinned by digest, Helm chart, least-privilege RBAC, runs as a controller in the cluster | lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI | A published image and chart (built when a release is tagged) |
 | Records | Hash-chained journal, OpenTelemetry traces, MCP server | lab | A replicated event log |
 <!-- status:end -->
 
-Known limits, plainly: the forecast is seasonal-naive, so a first-ever burst is a surprise, and a period shorter than about half an hour never sleeps; placement is greedy, not a solver; lowering a Kueue quota does not evict jobs already admitted; the hub hands sites plan files, there is no hub server.
+Known limits, plainly: the forecast is seasonal-naive, so a first-ever burst is a surprise, and a period shorter than about half an hour never sleeps; placement is greedy, not a solver; lowering a Kueue quota does not evict jobs already admitted; the fast path only adds capacity and requests that arrive while a model wakes still fail or wait at your gateway; provider usage is read from a LiteLLM gateway's metrics, not from provider billing; the cross-cluster agent is a command-line run, there is no in-cluster hub.
 
 ## Repository
 

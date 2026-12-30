@@ -83,7 +83,7 @@ span conventions; the same data is served over MCP.
   <img src="assets/sites-light.svg" alt="Place reads both clusters and writes one plan each; each cluster applies its own plan and the gateway weights move the traffic" width="100%">
 </picture>
 
-This is what runs today, and what `lab/xc.sh` checks with two clusters. A hub that pushes plans to sites over gRPC is planned, not built.
+This is what runs today, and what `lab/xc.sh` checks with two clusters. `operate-fleet` does the same from one agent run that holds a kubeconfig per cluster (ADR 0004). A hub that runs inside a cluster is not built.
 
 | Failure | Effect |
 |---|---|

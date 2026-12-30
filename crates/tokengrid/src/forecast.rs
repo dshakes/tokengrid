@@ -24,12 +24,30 @@ impl Forecast {
     /// season, so there is nothing to project from.
     #[must_use]
     pub fn peak(&self, by_step: &HashMap<i64, f64>, first: i64, latest: i64) -> Option<f64> {
+        self.project(by_step, first, latest, true)
+    }
+
+    /// As [`Self::peak`], without the floor of the latest step: what is still to
+    /// come. For a model that is asleep the latest step can only be demand from
+    /// before it slept, and waking it for that undoes the sleep.
+    #[must_use]
+    pub fn ahead(&self, by_step: &HashMap<i64, f64>, first: i64, latest: i64) -> Option<f64> {
+        self.project(by_step, first, latest, false)
+    }
+
+    fn project(
+        &self,
+        by_step: &HashMap<i64, f64>,
+        first: i64,
+        latest: i64,
+        floor: bool,
+    ) -> Option<f64> {
         let season = (self.season_secs / STEP_SECS).max(1) * STEP_SECS;
         if latest - first < season {
             return None;
         }
         let at = |t: i64| by_step.get(&t).copied().unwrap_or(0.0);
-        let mut peak = at(latest);
+        let mut peak = if floor { at(latest) } else { 0.0 };
         let mut t = latest + STEP_SECS;
         // The latest step is up to one step behind the clock, so look one step
         // further than the horizon: a burst must not fall in that gap.
@@ -76,6 +94,19 @@ mod tests {
 
     fn series(points: &[(i64, f64)]) -> HashMap<i64, f64> {
         points.iter().copied().collect()
+    }
+
+    #[test]
+    fn ahead_ignores_a_burst_that_just_ended() {
+        // A burst an hour ago and one in the latest step, on a two-hour season:
+        // nothing is due inside the horizon, though the latest step is busy.
+        let f = Forecast {
+            horizon_secs: 300,
+            season_secs: 7200,
+        };
+        let s = series(&[(3600, 900.0), (7200, 900.0)]);
+        assert_eq!(f.peak(&s, 0, 7200), Some(900.0));
+        assert_eq!(f.ahead(&s, 0, 7200), Some(0.0));
     }
 
     #[test]

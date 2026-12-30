@@ -16,7 +16,8 @@ data:
           "litellm_params": { "model": "openai/lab/chat", "api_base": "http://provider-b.lab.svc:8000/v1", "api_key": "none", "weight": 50 },
           "model_info": { "id": "provider-b" } }
       ],
-      "router_settings": { "routing_strategy": "simple-shuffle" }
+      "router_settings": { "routing_strategy": "simple-shuffle" },
+      "litellm_settings": { "callbacks": ["prometheus"] }
     }
 ---
 apiVersion: apps/v1
@@ -26,7 +27,10 @@ spec:
   replicas: 1
   selector: { matchLabels: { app: gateway } }
   template:
-    metadata: { labels: { app: gateway } }
+    metadata:
+      labels: { app: gateway }
+      # LiteLLM's own counters: requests, tokens and failures by provider.
+      annotations: { prometheus.io/scrape: "gateway", prometheus.io/port: "4000" }
     spec:
       containers:
         - name: litellm

@@ -28,6 +28,14 @@ pub struct Deployments {
     namespace: String,
 }
 
+/// A Deployment that serves a model, as [`Deployments::model_servers`] finds it.
+pub struct ModelServer {
+    pub name: String,
+    pub labels: std::collections::BTreeMap<String, String>,
+    pub port_name: Option<String>,
+    pub port: i32,
+}
+
 impl Deployments {
     /// # Errors
     /// When no cluster credentials can be found.
@@ -39,6 +47,115 @@ impl Deployments {
             client,
             namespace: namespace.to_owned(),
         })
+    }
+
+    /// As [`Self::new`], for the cluster a kubeconfig file names: one process can then
+    /// hold several clusters.
+    ///
+    /// # Errors
+    /// When the file cannot be read or holds no usable credentials.
+    pub async fn from_kubeconfig(path: &std::path::Path, namespace: &str) -> Result<Self> {
+        let file = kube::config::Kubeconfig::read_from(path)
+            .with_context(|| format!("reading kubeconfig {}", path.display()))?;
+        let config =
+            kube::Config::from_custom_kubeconfig(file, &kube::config::KubeConfigOptions::default())
+                .await
+                .with_context(|| format!("no usable credentials in {}", path.display()))?;
+        Ok(Self {
+            client: kube::Client::try_from(config)?,
+            namespace: namespace.to_owned(),
+        })
+    }
+
+    /// Deployments here that look like model servers (a vLLM image, or a `--model`
+    /// argument): name, selector labels, and the first container port as
+    /// (name, number). For writing the scrape config a new install is missing.
+    ///
+    /// # Errors
+    /// On an API failure.
+    pub async fn model_servers(&self) -> Result<Vec<ModelServer>> {
+        let all = self
+            .api()
+            .list(&kube::api::ListParams::default())
+            .await
+            .context("listing deployments")?;
+        Ok(all
+            .into_iter()
+            .filter_map(|d| {
+                let spec = d.spec;
+                let c = spec.template.spec?.containers.into_iter().find(|c| {
+                    c.image.as_deref().is_some_and(|i| i.contains("vllm"))
+                        || c.args.iter().flatten().any(|a| a == "--model")
+                })?;
+                let port = c.ports.into_iter().flatten().next()?;
+                Some(ModelServer {
+                    name: d.metadata.name?,
+                    labels: spec.selector.match_labels?,
+                    port_name: port.name,
+                    port: port.container_port,
+                })
+            })
+            .collect())
+    }
+
+    /// What a Deployment's pods are doing, for an investigation: phase, node, why a
+    /// container is waiting, and the scheduler's message for a pod it cannot place.
+    ///
+    /// # Errors
+    /// On an API failure, or when there is no such Deployment.
+    pub async fn status(&self, name: &str) -> Result<serde_json::Value> {
+        let d = self
+            .api()
+            .get(name)
+            .await
+            .with_context(|| format!("deployment {name}"))?;
+        let selector = d
+            .spec
+            .selector
+            .match_labels
+            .as_ref()
+            .map(|l| {
+                l.iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default();
+        let pods = Api::<Pod>::namespaced(self.client.clone(), &self.namespace)
+            .list(&kube::api::ListParams::default().labels(&selector))
+            .await
+            .with_context(|| format!("pods of deployment {name}"))?;
+        let pods: Vec<serde_json::Value> = pods
+            .into_iter()
+            .map(|p| {
+                let status = p.status.unwrap_or_default();
+                let waiting: Vec<String> = status
+                    .container_statuses
+                    .iter()
+                    .flatten()
+                    .filter_map(|c| c.state.as_ref()?.waiting.as_ref()?.reason.clone())
+                    .collect();
+                let unplaced = status
+                    .conditions
+                    .iter()
+                    .flatten()
+                    .find(|c| c.type_ == "PodScheduled" && c.status == "False")
+                    .and_then(|c| c.message.clone());
+                serde_json::json!({
+                    "pod": p.metadata.name,
+                    "phase": status.phase,
+                    "node": p.spec.and_then(|s| s.node_name),
+                    "waiting": waiting,
+                    "not_scheduled": unplaced,
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "deployment": name,
+            "replicas_wanted": d.spec.replicas,
+            "replicas_ready": d.status.and_then(|s| s.ready_replicas).unwrap_or(0),
+            "pods": pods,
+        }))
     }
 
     /// The Deployment that owns `pod`, through its `ReplicaSet`. `None` when the
@@ -302,6 +419,37 @@ impl Deployments {
         self.restart(name).await
     }
 
+    /// The autoscaler that owns a workload's replicas, and the field for one of its
+    /// bounds. Tokengrid moves the bounds; the autoscaler keeps reacting inside them.
+    fn bound(&self, kind: &str, bound: &str) -> Result<(Api<DynamicObject>, &'static str)> {
+        let (gvk, plural, min, max) = if kind == "hpa" {
+            (
+                GroupVersionKind::gvk("autoscaling", "v2", "HorizontalPodAutoscaler"),
+                "horizontalpodautoscalers",
+                "minReplicas",
+                "maxReplicas",
+            )
+        } else {
+            (
+                GroupVersionKind::gvk("keda.sh", "v1alpha1", "ScaledObject"),
+                "scaledobjects",
+                "minReplicaCount",
+                "maxReplicaCount",
+            )
+        };
+        let field = match bound {
+            "min" => min,
+            "max" => max,
+            _ => bail!("an autoscaler bound is min or max, not {bound}"),
+        };
+        let api = Api::namespaced_with(
+            self.client.clone(),
+            &self.namespace,
+            &ApiResource::from_gvk_with_plural(&gvk, plural),
+        );
+        Ok((api, field))
+    }
+
     fn graphs(&self, version: &str) -> Api<DynamicObject> {
         let gvk = GroupVersionKind::gvk("nvidia.com", version, "DynamoGraphDeployment");
         Api::namespaced_with(
@@ -375,6 +523,13 @@ impl Adapter for Deployments {
             ["gateway", name, route] => self.get_weight(name, route).await,
             ["epp", name, plugin] => self.get_scorer(name, plugin).await,
             ["dgd", name, service] => self.get_graph(name, service).await,
+            [kind @ ("hpa" | "keda"), name, bound] => {
+                let (api, field) = self.bound(kind, bound)?;
+                let o = api.get(name).await.with_context(|| target.to_owned())?;
+                // Both default the lower bound when it is left out: 1 on an HPA, 0 in KEDA.
+                Ok(as_count(&o.data["spec"][field])
+                    .unwrap_or(i32::from(kind == "hpa" && bound == "min")))
+            }
             [_] => self.replicas(target).await,
             _ => bail!("unknown target {target}"),
         }
@@ -389,9 +544,29 @@ impl Adapter for Deployments {
             ["gateway", name, route] => self.set_weight(name, route, n).await,
             ["epp", name, plugin] => self.set_scorer(name, plugin, n).await,
             ["dgd", name, service] => self.set_graph(name, service, n).await,
+            [kind @ ("hpa" | "keda"), name, bound] => {
+                let (api, field) = self.bound(kind, bound)?;
+                let patch = serde_json::json!({ "spec": { field: n } });
+                api.patch(name, &PatchParams::default(), &Patch::Merge(&patch))
+                    .await
+                    .with_context(|| format!("setting {target} to {n}"))?;
+                Ok(())
+            }
             [_] => self.set_replicas(target, n).await,
             _ => bail!("unknown target {target}"),
         }
+    }
+
+    /// The scheduler's message for a pod it cannot place, else why a container waits.
+    async fn why_not_ready(&self, target: &str) -> Option<String> {
+        let status = self.status(target).await.ok()?;
+        let pods = status["pods"].as_array()?;
+        pods.iter()
+            .find_map(|p| p["not_scheduled"].as_str().map(str::to_owned))
+            .or_else(|| {
+                pods.iter()
+                    .find_map(|p| p["waiting"][0].as_str().map(str::to_owned))
+            })
     }
 
     async fn ready(&self, target: &str) -> Result<Option<i32>> {

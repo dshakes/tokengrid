@@ -199,6 +199,7 @@ pub fn place(
             proposed: *to,
             peak_tokens_per_sec: d,
             forecast_tokens_per_sec: None,
+            ahead_tokens_per_sec: None,
             capacity_tokens_per_sec: capacity(slot),
         });
         if let (Some(n), Some(c)) = (to, capacity(slot)) {

@@ -45,6 +45,10 @@ pub struct Change {
     /// Tokens per second expected over the forecast horizon; sizing uses this when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forecast_tokens_per_sec: Option<f64>,
+    /// The same without the latest step's own demand: what is still to come. Decides
+    /// whether a model that is asleep is woken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead_tokens_per_sec: Option<f64>,
     /// Measured output tokens per second per GPU at the latency target.
     pub capacity_tokens_per_sec: Option<f64>,
 }
@@ -157,6 +161,10 @@ pub fn advise_with(
             proposed,
             peak_tokens_per_sec: peak,
             forecast_tokens_per_sec: expected,
+            #[allow(clippy::cast_precision_loss)]
+            ahead_tokens_per_sec: forecast
+                .and_then(|f| f.ahead(by_step, first, latest))
+                .map(|p| p / STEP_SECS as f64),
             capacity_tokens_per_sec: cap.flatten(),
         });
     }

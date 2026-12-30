@@ -528,6 +528,14 @@ pub trait Hands {
     fn measure(&mut self, _model: &str, _gpu_type: &str) -> impl Future<Output = Result<String>> {
         async { anyhow::bail!("the engineer configured no measurement command (--measure-cmd)") }
     }
+    /// What one Deployment's pods are doing and why any are not running.
+    fn status(&mut self, _target: &str) -> impl Future<Output = Result<String>> {
+        async { anyhow::bail!("workload status is not available here") }
+    }
+    /// What the gateway sent to each provider over the last hour.
+    fn providers(&mut self) -> impl Future<Output = Result<String>> {
+        async { Ok("[]".to_owned()) }
+    }
     /// What this installation is missing, one entry per check.
     fn checks(&mut self) -> impl Future<Output = Result<String>> {
         async { Ok("[]".to_owned()) }
@@ -759,7 +767,15 @@ impl<H: Hands> Operator<'_, H> {
                     .await
                     .map_err(|e| format!("{e:#}"))
             }
+            "get_workload_status" => {
+                let t = call
+                    .parse_input::<TargetInput>()
+                    .map_err(|e| e.to_string())?
+                    .target;
+                self.hands.status(&t).await.map_err(|e| format!("{e:#}"))
+            }
             "get_setup_checks" => self.hands.checks().await.map_err(|e| format!("{e:#}")),
+            "get_provider_usage" => self.hands.providers().await.map_err(|e| format!("{e:#}")),
             "get_latency" => self.hands.latency().await.map_err(|e| format!("{e:#}")),
             "get_history" => self.hands.history().await.map_err(|e| format!("{e:#}")),
             _ => read_only(call, self.ev)
@@ -791,6 +807,12 @@ fn operator_tools(params: MessageCreateParams) -> MessageCreateParams {
         ))
         .add_tool(BetaTool::strict_for_type::<NoInput>("get_setup_checks").description(
             "What this installation has and lacks: Prometheus, GPU metrics, model server metrics, the latency bucket, cluster access. Each failed check says how to fix it.",
+        ))
+        .add_tool(BetaTool::strict_for_type::<TargetInput>("get_workload_status").description(
+            "Read-only. One Deployment's pods: phase, node, why a container is waiting, and the scheduler's message for a pod it cannot place. Use it to explain a change that was rolled back or a model that is not ready.",
+        ))
+        .add_tool(BetaTool::strict_for_type::<NoInput>("get_provider_usage").description(
+            "What the gateway sent to each provider over the last hour, hosted APIs included: requests, failed share and output tokens per provider and route. Empty when no gateway is scraped.",
         ))
         .add_tool(BetaTool::strict_for_type::<Finish>("finish").description(
             "End the run with your report. Call once, last.",

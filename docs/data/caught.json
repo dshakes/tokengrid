@@ -52,5 +52,17 @@
   "A model bursting every 20 minutes was never slept.",
   "The forecast keeps a step of slack either side of each burst, which covers a whole 20-minute period. Correct, but it means short periods save nothing.",
   "Documented as a limit; the 40-minute soak sleeps 31 of 54 minutes and loses no request."
+ ],
+ [
+  "Found in a soak",
+  "A model was woken minutes after it was put to sleep.",
+  "Asleep, its latest five-minute step still held demand from before it slept, and the forecast treats the latest step as a floor. So the next cycle read its own sleep as a reason to wake.",
+  "For a model that is asleep, only demand still to come counts. Unit test added; the soak rerun is pending."
+ ],
+ [
+  "Found by the investigator",
+  "A rollback could not be explained afterwards.",
+  "The rollback removes the pods that never became ready, and with them the scheduler's message saying why.",
+  "The reason is read before the rollback and recorded with it: `only 3 of 5 replicas became ready: 0/3 nodes are available: 1 Insufficient nvidia.com/gpu`."
  ]
 ]

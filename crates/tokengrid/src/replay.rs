@@ -207,6 +207,7 @@ mod tests {
                 proposed: Some(proposed),
                 peak_tokens_per_sec: 0.0,
                 forecast_tokens_per_sec: None,
+                ahead_tokens_per_sec: None,
                 capacity_tokens_per_sec: Some(100.0),
             }],
         }

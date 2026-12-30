@@ -31,7 +31,7 @@ jobs:
       # The plain manifest is generated from the chart; both must be accepted by a real API server.
       - run: |
           helm lint deploy/chart
-          helm template tokengrid deploy/chart --set image.tag=latest | sed '1{/^---$/d;}' | grep -v '^# Source: ' | diff - deploy/tokengrid.yaml
+          helm template tokengrid deploy/chart --set image.tag=latest | sed '1{/^---$/d;}' | grep -v '^# Source: ' | diff -B - deploy/tokengrid.yaml
           export KUBECONFIG=lab/.kubeconfig
           kubectl -n lab apply --dry-run=server -f deploy/tokengrid.yaml -f deploy/kueue-rbac.yaml
           helm template tokengrid deploy/chart -n lab --set goal=test --set approve=true --set rbac.kueue=true | kubectl -n lab apply --dry-run=server -f -

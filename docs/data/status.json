@@ -19,27 +19,27 @@
  ],
  [
   "Act on GPUs",
-  "Replicas, sleep and wake, Kueue quota, llm-d scorer weights, Dynamo service replicas; verify and roll back",
-  "lab, CI; Dynamo against the real 1.4.2 operator with its mocker engine",
-  "Waking on a request nobody forecast; Dynamo serving on GPUs"
+  "Replicas, sleep and wake, Kueue quota, llm-d scorer weights, Dynamo service replicas, HPA and KEDA bounds; a fast path between cycles for queues and wake-on-request; verify and roll back",
+  "lab, CI; Dynamo against the real 1.4.2 operator with its mocker engine; the fast path and an HPA floor live in the lab",
+  "KEDA bounds against a real KEDA; Dynamo Planner targets; Dynamo serving on GPUs"
  ],
  [
   "Providers",
-  "Cheapest-first split, applied to a LiteLLM gateway",
+  "Cheapest-first split, applied to a LiteLLM gateway; requests, failures and tokens per provider read from the gateway's metrics",
   "lab, CI",
-  "Reading provider usage and errors"
+  "Provider billing APIs; gateways other than LiteLLM"
  ],
  [
   "Global",
   "Placement across clusters and GPU types; what to reserve",
   "lab with two clusters: measured, placed, applied, traffic moved",
-  "Cover for losing a cluster; a hub that pushes plans"
+  "Cover for losing a cluster; a hub that runs in a cluster"
  ],
  [
   "Agent",
-  "Operates toward a goal, one gated and verified change at a time; reads its earlier runs; can run your load test; answers questions",
-  "lab, live runs: a rollback, a two-cycle continuous run, its own load test, and a run from inside the cluster; the gate in unit tests",
-  "Continuous mode run for days; one agent run across clusters"
+  "Operates toward a goal in one cluster or across several, one gated and verified change at a time; investigates a rollback without being able to change anything; reads its earlier runs; can run your load test; answers questions",
+  "lab, live runs: a rollback, a two-cycle continuous run, its own load test, a run from inside the cluster, one run that moved a model across two clusters, and an investigation of a real rollback; the gate in unit tests",
+  "Continuous mode run for days; measurement from inside the cluster"
  ],
  [
   "Deploy",

@@ -38,6 +38,20 @@ data:
             replacement: $1:$2
           - { source_labels: [__meta_kubernetes_namespace], target_label: namespace }
           - { source_labels: [__meta_kubernetes_pod_name], target_label: pod }
+      # Gateways (LiteLLM): requests, tokens and failures per provider. Their
+      # /metrics/ asks for the gateway key, read from the same Secret the gateway uses.
+      - job_name: gateways
+        metrics_path: /metrics/
+        authorization: { credentials_file: /etc/gateway-key/key }
+        kubernetes_sd_configs: [{ role: pod }]
+        relabel_configs:
+          - { source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape], regex: "gateway", action: keep }
+          - source_labels: [__meta_kubernetes_pod_ip, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            regex: (.+);(.+)
+            target_label: __address__
+            replacement: $1:$2
+          - { source_labels: [__meta_kubernetes_namespace], target_label: namespace }
+          - { source_labels: [__meta_kubernetes_pod_name], target_label: pod }
       # GPU exporter: its own pod label survives as exported_pod, as in a real install.
       - job_name: gpu
         kubernetes_sd_configs: [{ role: pod, namespaces: { names: [gpu-operator] } }]
@@ -62,8 +76,13 @@ spec:
           image: prom/prometheus:v3.5.0
           args: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=2d"]
           ports: [{ containerPort: 9090 }]
-          volumeMounts: [{ name: config, mountPath: /etc/prometheus }]
-      volumes: [{ name: config, configMap: { name: prometheus } }]
+          volumeMounts:
+            - { name: config, mountPath: /etc/prometheus }
+            - { name: gateway-key, mountPath: /etc/gateway-key, readOnly: true }
+      volumes:
+        - { name: config, configMap: { name: prometheus } }
+        # Absent in a cluster with no gateway; that scrape job then finds no pods.
+        - { name: gateway-key, secret: { secretName: gateway-key, optional: true } }
 ---
 # So anything in the cluster, the Tokengrid chart included, reaches it as http://prometheus:9090.
 apiVersion: v1

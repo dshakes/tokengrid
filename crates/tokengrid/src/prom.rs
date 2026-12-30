@@ -250,6 +250,21 @@ pub async fn samples(urls: &[String], hours: f64, le: &str) -> Result<Vec<Sample
 /// # Errors
 /// On a bad URL, a network or HTTP failure, or a Prometheus error.
 pub async fn instant(base: &str, query: &str) -> Result<Vec<f64>> {
+    Ok(instant_series(base, query)
+        .await?
+        .into_iter()
+        .map(|(_, v)| v)
+        .collect())
+}
+
+/// As [`instant`], with each series' labels.
+///
+/// # Errors
+/// As [`instant`].
+pub async fn instant_series(
+    base: &str,
+    query: &str,
+) -> Result<Vec<(HashMap<String, String>, f64)>> {
     #[derive(Deserialize)]
     struct Instant {
         status: String,
@@ -261,6 +276,8 @@ pub async fn instant(base: &str, query: &str) -> Result<Vec<f64>> {
     }
     #[derive(Deserialize)]
     struct InstantSeries {
+        #[serde(default)]
+        metric: HashMap<String, String>,
         value: (f64, String),
     }
     let url = reqwest::Url::parse(base)
@@ -287,8 +304,11 @@ pub async fn instant(base: &str, query: &str) -> Result<Vec<f64>> {
     Ok(r.data
         .map(|d| d.result)
         .unwrap_or_default()
-        .iter()
-        .filter_map(|s| s.value.1.parse().ok())
+        .into_iter()
+        .filter_map(|s| {
+            let v = s.value.1.parse().ok()?;
+            Some((s.metric, v))
+        })
         .collect())
 }
 
@@ -350,4 +370,67 @@ mod tests {
         assert!(e.to_string().contains("bad query"));
         assert!(parse("not json").is_err());
     }
+}
+
+/// One route of a gateway to a provider, over a window.
+#[derive(Debug, serde::Serialize)]
+pub struct ProviderUse {
+    pub provider: String,
+    /// The model name callers ask the gateway for.
+    pub model: String,
+    /// The gateway's name for this route.
+    pub route: String,
+    pub requests: f64,
+    pub failed: f64,
+    pub failed_share: f64,
+    pub output_tokens: f64,
+}
+
+/// What a `LiteLLM` gateway sent to each provider over the last `minutes`, hosted
+/// APIs included: they expose no metrics of their own, the gateway in front does.
+/// Empty when no gateway is scraped.
+///
+/// # Errors
+/// As [`instant`].
+pub async fn providers(base: &str, minutes: u64) -> Result<Vec<ProviderUse>> {
+    let by = "sum by (api_provider, requested_model, model_id)";
+    let q = |metric: &str| format!("{by} (increase({metric}[{minutes}m]))");
+    let mut rows: std::collections::BTreeMap<(String, String, String), ProviderUse> =
+        std::collections::BTreeMap::new();
+    for (metric, field) in [
+        ("litellm_deployment_success_responses_total", 0),
+        ("litellm_deployment_failure_responses_total", 1),
+        ("litellm_output_tokens_metric_total", 2),
+    ] {
+        for (labels, v) in instant_series(base, &q(metric)).await? {
+            let get = |k: &str| labels.get(k).cloned().unwrap_or_default();
+            let key = (get("api_provider"), get("requested_model"), get("model_id"));
+            let row = rows.entry(key.clone()).or_insert(ProviderUse {
+                provider: key.0,
+                model: key.1,
+                route: key.2,
+                requests: 0.0,
+                failed: 0.0,
+                failed_share: 0.0,
+                output_tokens: 0.0,
+            });
+            match field {
+                0 => row.requests += v,
+                1 => {
+                    row.requests += v;
+                    row.failed += v;
+                }
+                _ => row.output_tokens += v,
+            }
+        }
+    }
+    Ok(rows
+        .into_values()
+        .map(|mut r| {
+            if r.requests > 0.0 {
+                r.failed_share = r.failed / r.requests;
+            }
+            r
+        })
+        .collect())
 }

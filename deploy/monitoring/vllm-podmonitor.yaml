@@ -1,0 +1,15 @@
+# Scrape every vLLM model server, for clusters that run the Prometheus Operator.
+# Label your model server pods `tokengrid.dev/scrape: "true"` (or change the selector)
+# and name the container port that serves /metrics `http`.
+#   kubectl -n <your models> apply -f deploy/monitoring/vllm-podmonitor.yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: vllm
+spec:
+  selector:
+    matchLabels: { tokengrid.dev/scrape: "true" }
+  podMetricsEndpoints:
+    - port: http
+      path: /metrics
+      interval: 15s

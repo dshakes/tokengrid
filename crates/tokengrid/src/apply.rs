@@ -61,6 +61,10 @@ pub trait Adapter {
     fn ready(&self, _target: &str) -> impl Future<Output = Result<Option<i32>>> {
         async { Ok(None) }
     }
+    /// Why replicas are not ready, in the platform's own words, when it says.
+    fn why_not_ready(&self, _target: &str) -> impl Future<Output = Option<String>> {
+        async { None }
+    }
 }
 
 /// Says whether the fleet is still meeting its target.
@@ -138,8 +142,14 @@ pub async fn run<A: Adapter, V: Verifier>(
                             waited += poll;
                         }
                         Some(ready) if ready < step.to => {
+                            // Asked before the rollback removes the pods that say why.
+                            let why = adapter
+                                .why_not_ready(&step.target)
+                                .await
+                                .map(|w| format!(": {w}"))
+                                .unwrap_or_default();
                             return Ok(Some(format!(
-                                "only {ready} of {} replicas became ready",
+                                "only {ready} of {} replicas became ready{why}",
                                 step.to
                             )));
                         }

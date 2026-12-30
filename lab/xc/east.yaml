@@ -45,7 +45,8 @@ data:
           "litellm_params": { "model": "openai/lab/xc", "api_base": "http://WEST_NODE:30080/v1", "api_key": "none", "weight": 50 },
           "model_info": { "id": "west" } }
       ],
-      "router_settings": { "routing_strategy": "simple-shuffle" }
+      "router_settings": { "routing_strategy": "simple-shuffle" },
+      "litellm_settings": { "callbacks": ["prometheus"] }
     }
 ---
 apiVersion: apps/v1
@@ -55,7 +56,10 @@ spec:
   replicas: 1
   selector: { matchLabels: { app: xgw } }
   template:
-    metadata: { labels: { app: xgw } }
+    metadata:
+      labels: { app: xgw }
+      # LiteLLM's own counters: requests, tokens and failures by provider.
+      annotations: { prometheus.io/scrape: "gateway", prometheus.io/port: "4000" }
     spec:
       containers:
         - name: litellm

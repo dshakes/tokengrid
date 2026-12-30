@@ -192,6 +192,15 @@ enum Source {
         /// One cycle, then exit.
         #[arg(long)]
         once: bool,
+        /// Between cycles, check this often (seconds) and act at once: add a replica to
+        /// a model whose requests are queueing, and wake what `--wake-on` asks for.
+        /// One such change per target per cycle. 0 turns it off.
+        #[arg(long, default_value_t = 0)]
+        react: u64,
+        /// `TARGET=PROMQL`: wake TARGET from zero when the query returns a value above
+        /// zero, such as a gateway's count of requests for that model in the last minute.
+        #[arg(long, value_name = "TARGET=PROMQL")]
+        wake_on: Vec<String>,
         /// A cycle that wants more changes than this only proposes them.
         #[arg(long, default_value_t = 3)]
         max_changes: usize,
@@ -258,6 +267,52 @@ enum Source {
         #[command(flatten)]
         act: Act,
     },
+    /// The investigator agent: explains, from the journal, the metrics and the pods,
+    /// why a change was rolled back or a model is not ready, and proposes one next
+    /// step. It cannot change anything. Calls the Claude API.
+    Investigate {
+        /// What to look into. Without it: the most recent rollback or failure.
+        question: Option<String>,
+        #[arg(long, default_value_t = 1.0)]
+        hours: f64,
+        #[arg(long, default_value_t = 16)]
+        turns: u32,
+        #[command(flatten)]
+        act: Act,
+    },
+    /// As `operate`, across clusters in one run: the plan comes from `place` (each
+    /// model where a token is cheapest), and every change is applied in its own
+    /// cluster and verified against that cluster's latency. Calls the Claude API.
+    OperateFleet {
+        goal: String,
+        /// One per cluster: `NAME=KUBECONFIG,PROMETHEUS_URL`.
+        #[arg(long, required = true, value_name = "NAME=KUBECONFIG,URL")]
+        cluster: Vec<String>,
+        /// The namespace the models run in, in every cluster.
+        #[arg(long)]
+        namespace: String,
+        #[arg(long, default_value_t = 1.0)]
+        hours: f64,
+        /// Prices file as for `place`.
+        #[arg(long)]
+        prices: Option<PathBuf>,
+        /// The gateway that splits one model across the clusters, with a route named
+        /// after each: `CLUSTER:GATEWAY=MODEL`.
+        #[arg(long, value_name = "CLUSTER:GATEWAY=MODEL")]
+        gateway: Option<String>,
+        #[arg(long, default_value_t = 6)]
+        max_changes: usize,
+        #[arg(long, default_value_t = 24)]
+        turns: u32,
+        #[arg(long, default_value = "1.0")]
+        ttft: String,
+        #[arg(long, default_value_t = 0.95)]
+        min_share: f64,
+        #[arg(long, default_value_t = 120)]
+        settle: u64,
+        #[arg(long)]
+        approve: bool,
+    },
     /// Ask a question about the fleet in plain words. The agent answers from the same
     /// read-only evidence, within the `--agent-max-*` limits. Calls the Claude API.
     Ask {
@@ -323,6 +378,23 @@ enum Source {
         curves: Option<PathBuf>,
     },
     /// First run: check that everything Tokengrid needs is reachable and say what to do next.
+    /// What a scraped `LiteLLM` gateway sent to each provider, hosted APIs included:
+    /// requests, failures and output tokens per provider and route.
+    Providers {
+        #[arg(long)]
+        url: String,
+        #[arg(long, default_value_t = 60)]
+        minutes: u64,
+    },
+    /// Write the scrape configuration a new install is missing, for you to review and
+    /// apply: one `PodMonitor` per model server found in the namespace. Applies nothing.
+    Onboard {
+        #[arg(long)]
+        namespace: String,
+        /// Where to write the files.
+        #[arg(long, default_value = "tokengrid-onboarding")]
+        out: PathBuf,
+    },
     Doctor {
         #[arg(long)]
         url: String,
@@ -397,6 +469,7 @@ async fn execute_as(
 
 /// Turn advice into steps against the cluster. Also returns the models whose
 /// workload could not be found: the advice is stale for them.
+#[allow(clippy::too_many_lines)]
 async fn plan(
     advice: &advise::Advice,
     cluster: &k8s::Deployments,
@@ -412,6 +485,27 @@ async fn plan(
             .filter_map(|t| t.split_once('='))
             .find(|(model, _)| *model == c.model)
             .map(|(_, target)| target.to_owned());
+        // An autoscaler owns this model's replicas: the plan moves its bound, not the
+        // replicas, and the autoscaler keeps reacting above it.
+        if let Some(bound) = target
+            .as_deref()
+            .filter(|t| t.starts_with("hpa/") || t.starts_with("keda/"))
+        {
+            if let Some(to) = c.proposed {
+                // An HPA cannot go below one without a feature gate.
+                let to = i32::try_from(to)?.max(i32::from(bound.starts_with("hpa/")));
+                let from = cluster.get(bound).await?;
+                if from != to {
+                    steps.push(Step {
+                        target: bound.to_owned(),
+                        model: c.model.clone(),
+                        from,
+                        to,
+                    });
+                }
+            }
+            continue;
+        }
         let mut running = false;
         for pod in &c.pods {
             if let Some(owner) = cluster.owner_of(pod).await? {
@@ -438,7 +532,12 @@ async fn plan(
                 asleep.insert(c.model.as_str());
             }
         }
-        let due = c.forecast_tokens_per_sec.unwrap_or(c.peak_tokens_per_sec) > 0.0;
+        // For a model that is asleep, the latest step is demand from before it slept.
+        let due = c
+            .ahead_tokens_per_sec
+            .or(c.forecast_tokens_per_sec)
+            .unwrap_or(c.peak_tokens_per_sec)
+            > 0.0;
         let to = match c.proposed {
             // Asleep with demand due: wake it, measured or not.
             _ if current == 0 && due => c.proposed.unwrap_or(1).max(1),
@@ -633,32 +732,14 @@ impl agent::Hands for ClusterHands<'_> {
     }
 
     async fn apply(&mut self, step: &Step) -> Result<agent::Applied> {
-        if !self.approve {
-            return Ok(agent::Applied::DryRun);
-        }
-        let (log, ok) = apply::run(
-            std::slice::from_ref(step),
+        apply_one(
+            step,
             self.cluster,
             &self.act.health(),
-            std::time::Duration::from_secs(self.act.settle),
+            self.act.settle,
+            self.approve,
         )
-        .await?;
-        Ok(log
-            .into_iter()
-            .find_map(|e| match e {
-                apply::Event::Stale { found, .. } => Some(agent::Applied::Stale { found }),
-                apply::Event::RolledBack { reason, .. } => {
-                    Some(agent::Applied::RolledBack { reason })
-                }
-                _ => None,
-            })
-            .unwrap_or(if ok {
-                agent::Applied::Verified
-            } else {
-                agent::Applied::RolledBack {
-                    reason: "verification failed".to_owned(),
-                }
-            }))
+        .await
     }
 
     async fn latency(&mut self) -> Result<String> {
@@ -719,6 +800,16 @@ impl agent::Hands for ClusterHands<'_> {
         .to_string())
     }
 
+    async fn status(&mut self, target: &str) -> Result<String> {
+        Ok(self.cluster.status(target).await?.to_string())
+    }
+
+    async fn providers(&mut self) -> Result<String> {
+        Ok(serde_json::to_string(
+            &prom::providers(&self.act.prom, 60).await?,
+        )?)
+    }
+
     async fn checks(&mut self) -> Result<String> {
         Ok(serde_json::to_string(
             &checks(&self.act.prom, &self.act.ttft, Some(&self.act.namespace)).await,
@@ -726,7 +817,193 @@ impl agent::Hands for ClusterHands<'_> {
     }
 
     async fn history(&mut self) -> Result<String> {
-        let Some(path) = self.journal.filter(|p| p.exists()) else {
+        history(self.journal)
+    }
+}
+
+/// One change through the apply loop, as the agent sees it.
+async fn apply_one(
+    step: &Step,
+    cluster: &k8s::Deployments,
+    health: &PromHealth<'_>,
+    settle: u64,
+    approve: bool,
+) -> Result<agent::Applied> {
+    if !approve {
+        return Ok(agent::Applied::DryRun);
+    }
+    let (log, ok) = apply::run(
+        std::slice::from_ref(step),
+        cluster,
+        health,
+        std::time::Duration::from_secs(settle),
+    )
+    .await?;
+    Ok(log
+        .into_iter()
+        .find_map(|e| match e {
+            apply::Event::Stale { found, .. } => Some(agent::Applied::Stale { found }),
+            apply::Event::RolledBack { reason, .. } => Some(agent::Applied::RolledBack { reason }),
+            _ => None,
+        })
+        .unwrap_or(if ok {
+            agent::Applied::Verified
+        } else {
+            agent::Applied::RolledBack {
+                reason: "verification failed".to_owned(),
+            }
+        }))
+}
+
+/// One cluster of a fleet run.
+struct Site {
+    name: String,
+    cluster: k8s::Deployments,
+    prom: String,
+}
+
+/// The operator's hands across clusters. A target is `CLUSTER:TARGET`.
+struct FleetHands<'a> {
+    sites: &'a [Site],
+    cli: &'a Cli,
+    hours: f64,
+    ttft: &'a str,
+    min_share: f64,
+    settle: u64,
+    prices: Option<&'a std::path::Path>,
+    /// (cluster, gateway name, model)
+    gateway: Option<(&'a str, &'a str, &'a str)>,
+    approve: bool,
+}
+
+impl FleetHands<'_> {
+    fn site<'t>(&self, target: &'t str) -> Result<(&Site, &'t str)> {
+        let (name, rest) = target
+            .split_once(':')
+            .with_context(|| format!("{target} names no cluster"))?;
+        let site = self
+            .sites
+            .iter()
+            .find(|s| s.name == name)
+            .with_context(|| format!("no cluster named {name}"))?;
+        Ok((site, rest))
+    }
+}
+
+impl agent::Hands for FleetHands<'_> {
+    /// Placement, as steps in rollout order: grow where traffic is going, move the
+    /// traffic, then shrink behind it.
+    async fn plan(&mut self, advice: &advise::Advice) -> Result<Vec<Step>> {
+        let urls: Vec<String> = self
+            .sites
+            .iter()
+            .map(|s| format!("{}={}", s.name, s.prom))
+            .collect();
+        let samples = drop_windows(
+            prom::samples(&urls, self.hours, self.ttft).await?,
+            &self.cli.exclude_window,
+        );
+        let placed = placement(&samples, self.cli, self.prices, advice.headroom)?;
+        let (mut grow, mut shrink, mut route) = (Vec::new(), Vec::new(), Vec::new());
+        for site in self.sites {
+            let Some(advice) = placed.clusters.get(&site.name) else {
+                continue;
+            };
+            for mut step in plan(advice, &site.cluster, &[], &[]).await?.0 {
+                step.target = format!("{}:{}", site.name, step.target);
+                if step.to > step.from {
+                    grow.push(step);
+                } else {
+                    shrink.push(step);
+                }
+            }
+        }
+        if let Some((at, name, model)) = self.gateway
+            && let Some(shares) = placed.weights.get(model)
+        {
+            let (site, _) = self.site(&format!("{at}:"))?;
+            for (cluster, share) in shares {
+                let target = format!("gateway/{name}/{cluster}");
+                let from = site.cluster.get(&target).await?;
+                let to = i32::try_from(*share).unwrap_or(100);
+                if from != to {
+                    route.push(Step {
+                        target: format!("{at}:{target}"),
+                        model: model.to_owned(),
+                        from,
+                        to,
+                    });
+                }
+            }
+            // Raise a route before lowering the other, so the weights never sum to zero.
+            route.sort_by_key(|s| s.to < s.from);
+        }
+        grow.extend(route);
+        grow.extend(shrink);
+        Ok(grow)
+    }
+
+    async fn read(&mut self, target: &str) -> Result<i32> {
+        let (site, rest) = self.site(target)?;
+        site.cluster.get(rest).await
+    }
+
+    async fn apply(&mut self, step: &Step) -> Result<agent::Applied> {
+        let (site, rest) = self.site(&step.target)?;
+        let local = Step {
+            target: rest.to_owned(),
+            ..step.clone()
+        };
+        let health = PromHealth {
+            url: &site.prom,
+            le: self.ttft,
+            window: self.settle.max(60),
+            min_share: self.min_share,
+        };
+        apply_one(&local, &site.cluster, &health, self.settle, self.approve).await
+    }
+
+    async fn latency(&mut self) -> Result<String> {
+        let mut all = serde_json::Map::new();
+        for site in self.sites {
+            all.insert(
+                site.name.clone(),
+                serde_json::json!({
+                    "target_seconds": self.ttft,
+                    "p95_first_token_seconds": p95(&site.prom, "", 120).await?,
+                    "share_inside_target": prom::slo_share(&site.prom, self.ttft, 120).await?,
+                    "share_required": self.min_share,
+                }),
+            );
+        }
+        Ok(serde_json::Value::Object(all).to_string())
+    }
+
+    async fn status(&mut self, target: &str) -> Result<String> {
+        let (site, rest) = self.site(target)?;
+        Ok(site.cluster.status(rest).await?.to_string())
+    }
+
+    async fn providers(&mut self) -> Result<String> {
+        let mut all = serde_json::Map::new();
+        for site in self.sites {
+            all.insert(
+                site.name.clone(),
+                serde_json::to_value(prom::providers(&site.prom, 60).await?)?,
+            );
+        }
+        Ok(serde_json::Value::Object(all).to_string())
+    }
+
+    async fn history(&mut self) -> Result<String> {
+        history(self.cli.journal.as_deref())
+    }
+}
+
+/// What earlier runs did, from the journal, for the agent.
+fn history(journal: Option<&std::path::Path>) -> Result<String> {
+    {
+        let Some(path) = journal.filter(|p| p.exists()) else {
             return Ok("[]".to_owned());
         };
         let text = std::fs::read_to_string(path)?;
@@ -783,6 +1060,7 @@ async fn run_loop(
     hours: f64,
     interval: u64,
     once: bool,
+    (react_every, wake_on): (u64, &[String]),
     max_changes: usize,
     batch_quota: &[String],
     targets: &[String],
@@ -862,8 +1140,134 @@ async fn run_loop(
             return Ok(ok);
         }
         drop(cycle);
-        tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+        if react_every == 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+            continue;
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(interval);
+        let mut reacted = std::collections::BTreeSet::new();
+        while std::time::Instant::now() < until {
+            tokio::time::sleep(std::time::Duration::from_secs(react_every)).await;
+            match react(
+                &cluster,
+                act,
+                wake_on,
+                &mut reacted,
+                acting,
+                cli.journal.as_deref(),
+            )
+            .await
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    eprintln!("a change was rolled back: proposing only from here on");
+                    acting = false;
+                }
+                Err(e) => eprintln!("reaction skipped: {e:#}"),
+            }
+        }
     }
+}
+
+/// A `PodMonitor` that scrapes one model server's `/metrics`.
+fn podmonitor(namespace: &str, m: &k8s::ModelServer) -> String {
+    let labels: Vec<String> = m
+        .labels
+        .iter()
+        .map(|(k, v)| format!("{k}: {v:?}"))
+        .collect();
+    let port = m.port_name.as_ref().map_or_else(
+        // An unnamed port: needs a Prometheus Operator recent enough for portNumber.
+        || format!("portNumber: {}", m.port),
+        |name| format!("port: {name}"),
+    );
+    format!(
+        "# Written by `tokengrid onboard`. Review before applying.\napiVersion: monitoring.coreos.com/v1\nkind: PodMonitor\nmetadata:\n  name: {name}\n  namespace: {namespace}\nspec:\n  selector:\n    matchLabels: {{ {labels} }}\n  podMetricsEndpoints:\n    - {port}\n      path: /metrics\n      interval: 15s\n",
+        name = m.name,
+        labels = labels.join(", "),
+    )
+}
+
+/// Requests waiting in a model server's queue for a whole half minute.
+const Q_QUEUED: &str = "sum by (pod) (min_over_time(vllm:num_requests_waiting[30s])) > 0";
+
+/// Adding capacity cannot be what hurts latency, and under a surge latency is
+/// already off target: a reactive scale-up is judged on readiness alone.
+struct ReadyOnly;
+impl Verifier for ReadyOnly {
+    async fn healthy(&self) -> Result<bool> {
+        Ok(true)
+    }
+}
+
+/// The fast path between cycles: one more replica where requests queue, and a wake
+/// for each `--wake-on` target whose query fires. Each target once per cycle.
+async fn react(
+    cluster: &k8s::Deployments,
+    act: &Act,
+    wake_on: &[String],
+    reacted: &mut std::collections::BTreeSet<String>,
+    approve: bool,
+    journal: Option<&std::path::Path>,
+) -> Result<bool> {
+    let mut steps: Vec<Step> = Vec::new();
+    for (labels, _) in prom::instant_series(&act.prom, Q_QUEUED).await? {
+        let Some(pod) = labels.get("pod") else {
+            continue;
+        };
+        let Some(target) = cluster.owner_of(pod).await? else {
+            continue;
+        };
+        if steps.iter().all(|s| s.target != target) && !reacted.contains(&target) {
+            let from = cluster.get(&target).await?;
+            steps.push(Step {
+                model: target.clone(),
+                target,
+                from,
+                to: from + 1,
+            });
+        }
+    }
+    for spec in wake_on {
+        let (target, query) = spec.split_once('=').context("--wake-on is TARGET=PROMQL")?;
+        if reacted.contains(target) || cluster.get(target).await? != 0 {
+            continue;
+        }
+        if prom::instant(&act.prom, query)
+            .await?
+            .iter()
+            .any(|v| *v > 0.0)
+        {
+            steps.push(Step {
+                target: target.to_owned(),
+                model: target.to_owned(),
+                from: 0,
+                to: 1,
+            });
+        }
+    }
+    if steps.is_empty() {
+        return Ok(true);
+    }
+    reacted.extend(steps.iter().map(|s| s.target.clone()));
+    let (out, ok) = if approve {
+        let settle = std::time::Duration::from_secs(act.settle);
+        let (log, ok) = apply::run(&steps, cluster, &ReadyOnly, settle).await?;
+        (
+            serde_json::json!({ "ok": ok, "reaction": true, "namespace": act.namespace, "events": log }),
+            ok,
+        )
+    } else {
+        (
+            serde_json::json!({ "dry_run": true, "reaction": true, "namespace": act.namespace, "steps": steps }),
+            true,
+        )
+    };
+    if let Some(path) = journal {
+        journal::append(path, &out)?;
+    }
+    println!("{}", serde_json::to_string_pretty(&out)?);
+    Ok(ok)
 }
 
 fn claude() -> Result<anthropic::Client> {
@@ -891,6 +1295,17 @@ fn run_place(
     prices: Option<&std::path::Path>,
     out: Option<&std::path::Path>,
 ) -> Result<()> {
+    let placed = placement(samples, cli, prices, cli.headroom)?;
+    write_placement(&placed, out)
+}
+
+/// Placement from the configured curves and a prices file.
+fn placement(
+    samples: &[Sample],
+    cli: &Cli,
+    prices: Option<&std::path::Path>,
+    headroom: f64,
+) -> Result<place::Placement> {
     let curves = cli
         .curves
         .as_deref()
@@ -905,7 +1320,16 @@ fn run_place(
         .into_iter()
         .map(|(k, v)| (k, v.reserved_hourly))
         .collect();
-    let placed = place::place(samples, &curves, &prices, cli.headroom, forecast(cli));
+    Ok(place::place(
+        samples,
+        &curves,
+        &prices,
+        headroom,
+        forecast(cli),
+    ))
+}
+
+fn write_placement(placed: &place::Placement, out: Option<&std::path::Path>) -> Result<()> {
     if let Some(dir) = out {
         std::fs::create_dir_all(dir)?;
         for (cluster, advice) in &placed.clusters {
@@ -920,7 +1344,7 @@ fn run_place(
             )?;
         }
     }
-    println!("{}", serde_json::to_string_pretty(&placed)?);
+    println!("{}", serde_json::to_string_pretty(placed)?);
     Ok(())
 }
 
@@ -1098,7 +1522,7 @@ async fn checks(url: &str, ttft: &str, namespace: Option<&str>) -> Vec<Check> {
         count("count(DCGM_FI_DEV_GPU_UTIL)".into())
             .await
             .map(|v| v > 0.0),
-        "have Prometheus scrape the DCGM exporter",
+        "have Prometheus scrape the DCGM exporter (deploy/monitoring/README.md)",
     );
     line(
         true,
@@ -1106,8 +1530,28 @@ async fn checks(url: &str, ttft: &str, namespace: Option<&str>) -> Vec<Check> {
         count("count(vllm:num_requests_running)".into())
             .await
             .map(|v| v > 0.0),
-        "have Prometheus scrape each vLLM pod's /metrics",
+        "have Prometheus scrape each vLLM pod's /metrics (deploy/monitoring/vllm-podmonitor.yaml)",
     );
+    // Name the bounds that do exist, so the fix is a value to paste.
+    let mut found = Vec::new();
+    for le in ["0.1", "0.25", "0.5", "0.75", "1.0", "2.5", "5.0"] {
+        if count(format!(
+            "count(vllm:time_to_first_token_seconds_bucket{{le=\"{le}\"}})"
+        ))
+        .await
+        .is_ok_and(|v| v > 0.0)
+        {
+            found.push(le);
+        }
+    }
+    let bounds = if found.is_empty() {
+        "pick a --ttft that is one of vLLM's histogram bounds, such as 0.5 or 1.0".to_owned()
+    } else {
+        format!(
+            "use one of the bounds this fleet has: --ttft {}",
+            found.join(", ")
+        )
+    };
     line(
         true,
         &format!("first-token histogram has a {ttft}s bucket"),
@@ -1116,7 +1560,7 @@ async fn checks(url: &str, ttft: &str, namespace: Option<&str>) -> Vec<Check> {
         ))
         .await
         .map(|v| v > 0.0),
-        "pick a --ttft that is one of vLLM's histogram bounds, such as 0.5 or 1.0",
+        &bounds,
     );
     if let Some(ns) = namespace {
         let reach = async {
@@ -1203,10 +1647,14 @@ impl Source {
             Self::Start { .. } => "start",
             Self::Ask { .. } => "ask",
             Self::Operate { .. } => "operate",
+            Self::Investigate { .. } => "investigate",
+            Self::OperateFleet { .. } => "operate-fleet",
             Self::Route { .. } => "route",
             Self::Journal { .. } => "journal",
             Self::Mcp { .. } => "mcp",
             Self::Doctor { .. } => "doctor",
+            Self::Onboard { .. } => "onboard",
+            Self::Providers { .. } => "providers",
         }
     }
 }
@@ -1277,6 +1725,8 @@ async fn run(cli: &Cli) -> Result<u8> {
             hours,
             interval,
             once,
+            react,
+            wake_on,
             max_changes,
             batch_quota,
             target,
@@ -1287,6 +1737,7 @@ async fn run(cli: &Cli) -> Result<u8> {
                 *hours,
                 *interval,
                 *once,
+                (*react, wake_on),
                 *max_changes,
                 batch_quota,
                 target,
@@ -1294,6 +1745,179 @@ async fn run(cli: &Cli) -> Result<u8> {
             )
             .await?;
             return Ok(code(ok, 2));
+        }
+        Source::Investigate {
+            question,
+            hours,
+            turns,
+            act,
+        } => {
+            let cluster = k8s::Deployments::new(&act.namespace).await?;
+            let curves = cli
+                .curves
+                .as_deref()
+                .map(curve::load_dir)
+                .transpose()?
+                .unwrap_or_default();
+            let samples = drop_windows(
+                prom::samples(std::slice::from_ref(&act.prom), *hours, &act.ttft).await?,
+                &cli.exclude_window,
+            );
+            let evidence = agent::Evidence {
+                samples: &samples,
+                curves: &curves,
+                light: cli.light,
+                forecast: forecast(cli),
+            };
+            // No ranges and no changes allowed: the gate refuses every write.
+            let gate = agent::Gate {
+                ranges: Vec::new(),
+                max_changes: 0,
+            };
+            let mut tested = Vec::new();
+            let mut hands = ClusterHands {
+                cluster: &cluster,
+                act,
+                batch_quota: &[],
+                targets: &[],
+                journal: cli.journal.as_deref(),
+                approve: false,
+                measure_cmd: None,
+                curves: None,
+                tested: &mut tested,
+            };
+            let goal = format!(
+                "Investigate only. You may not change anything and every change would be refused. Question: {}\n\nStart with get_history, then get_workload_status for each Deployment involved, get_latency and the fleet report. In your report give the cause with the evidence for it, say what you could not establish, and propose exactly one next step for the engineer.",
+                question.as_deref().unwrap_or(
+                    "why was the most recent change rolled back or why did it fail, and what should be done?"
+                )
+            );
+            let limits = agent::Limits {
+                max_turns: *turns,
+                max_total_tokens: cli.agent_max_tokens,
+            };
+            let op = agent::operate(
+                &claude()?,
+                &evidence,
+                &goal,
+                &gate,
+                &mut hands,
+                limits,
+                show_entry,
+            )
+            .await?;
+            let out = serde_json::json!({ "investigation": &op.finish, "turns": op.turns, "tokens_used": op.tokens_used });
+            if let Some(path) = cli.journal.as_deref() {
+                journal::append(path, &out)?;
+            }
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            return Ok(code(op.finish.is_some(), 3));
+        }
+        Source::OperateFleet {
+            goal,
+            cluster,
+            namespace,
+            hours,
+            prices,
+            gateway,
+            max_changes,
+            turns,
+            ttft,
+            min_share,
+            settle,
+            approve,
+        } => {
+            let mut sites = Vec::new();
+            for spec in cluster {
+                let (name, rest) = spec
+                    .split_once('=')
+                    .context("--cluster is NAME=KUBECONFIG,URL")?;
+                let (config, url) = rest
+                    .split_once(',')
+                    .context("--cluster is NAME=KUBECONFIG,URL")?;
+                sites.push(Site {
+                    name: name.to_owned(),
+                    cluster: k8s::Deployments::from_kubeconfig(config.as_ref(), namespace).await?,
+                    prom: url.to_owned(),
+                });
+            }
+            let gateway = gateway
+                .as_deref()
+                .map(|g| {
+                    let (at, rest) = g.split_once(':')?;
+                    let (name, model) = rest.split_once('=')?;
+                    Some((at, name, model))
+                })
+                .map(|g| g.context("--gateway is CLUSTER:GATEWAY=MODEL"))
+                .transpose()?;
+            let urls: Vec<String> = sites
+                .iter()
+                .map(|s| format!("{}={}", s.name, s.prom))
+                .collect();
+            let samples = drop_windows(
+                prom::samples(&urls, *hours, ttft).await?,
+                &cli.exclude_window,
+            );
+            let curves = cli
+                .curves
+                .as_deref()
+                .map(curve::load_dir)
+                .transpose()?
+                .unwrap_or_default();
+            let evidence = agent::Evidence {
+                samples: &samples,
+                curves: &curves,
+                light: cli.light,
+                forecast: forecast(cli),
+            };
+            let gate = agent::Gate {
+                ranges: Vec::new(),
+                max_changes: *max_changes,
+            };
+            let mut hands = FleetHands {
+                sites: &sites,
+                cli,
+                hours: *hours,
+                ttft,
+                min_share: *min_share,
+                settle: *settle,
+                prices: prices.as_deref(),
+                gateway,
+                approve: *approve,
+            };
+            let limits = agent::Limits {
+                max_turns: *turns,
+                max_total_tokens: cli.agent_max_tokens,
+            };
+            let goal = format!(
+                "{goal}\n\nThis fleet spans clusters: {}. Targets are CLUSTER:TARGET. plan_changes returns the placement as steps in rollout order (grow where traffic is going, move the gateway weights, then shrink behind); apply them in that order.",
+                sites
+                    .iter()
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            let op = agent::operate(
+                &claude()?,
+                &evidence,
+                &goal,
+                &gate,
+                &mut hands,
+                limits,
+                show_entry,
+            )
+            .await?;
+            let out = serde_json::json!({ "operate": &op, "dry_run": !approve });
+            if let Some(path) = cli.journal.as_deref() {
+                journal::append(path, &out)?;
+            }
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            let rolled_back = op.changes.iter().any(|c| c.applied.stops_changes());
+            return Ok(if rolled_back {
+                2
+            } else {
+                code(op.finish.is_some(), 3)
+            });
         }
         Source::Place {
             url,
@@ -1468,6 +2092,34 @@ async fn run(cli: &Cli) -> Result<u8> {
         }
         Source::Journal { path } => {
             println!("{} entries, chain intact", journal::verify(path)?);
+            return Ok(0);
+        }
+        Source::Onboard { namespace, out } => {
+            let found = k8s::Deployments::new(namespace)
+                .await?
+                .model_servers()
+                .await?;
+            ensure!(
+                !found.is_empty(),
+                "no Deployment in {namespace} looks like a model server (a vLLM image or a --model argument)"
+            );
+            std::fs::create_dir_all(out)?;
+            for m in &found {
+                let path = out.join(format!("{}-podmonitor.yaml", m.name));
+                std::fs::write(&path, podmonitor(namespace, m))?;
+                println!("wrote {}", path.display());
+            }
+            println!(
+                "\nReview, then: kubectl -n {namespace} apply -f {}\nNeeds the Prometheus Operator. Without it, scrape each pod's /metrics; see deploy/monitoring/README.md.",
+                out.display()
+            );
+            return Ok(0);
+        }
+        Source::Providers { url, minutes } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&prom::providers(url, *minutes).await?)?
+            );
             return Ok(0);
         }
         Source::Doctor {

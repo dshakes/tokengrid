@@ -22,7 +22,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get]
+    verbs: [get, list]
   - apiGroups: [apps]
     resources: [replicasets]
     verbs: [get]
