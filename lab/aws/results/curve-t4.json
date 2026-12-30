@@ -1,0 +1,58 @@
+{
+  "model": "lab/chat",
+  "gpu_type": "Tesla T4",
+  "ttft_target": 1.0,
+  "points": [
+    {
+      "rate": 2.377544878401761,
+      "ttft_p95": 0.11419264635010219,
+      "output_tokens_per_sec": 240.08825156791104,
+      "error_rate": 0.0
+    },
+    {
+      "rate": 4.239811146487824,
+      "ttft_p95": 0.12470275740013222,
+      "output_tokens_per_sec": 402.89066038666726,
+      "error_rate": 0.00625
+    },
+    {
+      "rate": 7.0709029490481825,
+      "ttft_p95": 0.2039248677501064,
+      "output_tokens_per_sec": 687.82174333827,
+      "error_rate": 0.0
+    },
+    {
+      "rate": 12.238911010978773,
+      "ttft_p95": 2.3441803970999664,
+      "output_tokens_per_sec": 1176.4302648246182,
+      "error_rate": 0.0
+    },
+    {
+      "rate": 12.271098763893399,
+      "ttft_p95": 1.4070883473000322,
+      "output_tokens_per_sec": 1177.8516923050101,
+      "error_rate": 0.00078125
+    },
+    {
+      "rate": 12.759908677987866,
+      "ttft_p95": 0.624479022750074,
+      "output_tokens_per_sec": 1108.5323950850382,
+      "error_rate": 0.0
+    },
+    {
+      "rate": 12.959646142636782,
+      "ttft_p95": 0.9106632769000043,
+      "output_tokens_per_sec": 1176.384659300967,
+      "error_rate": 0.0
+    },
+    {
+      "rate": 13.170311161320072,
+      "ttft_p95": 0.6701917588000698,
+      "output_tokens_per_sec": 1140.366049516197,
+      "error_rate": 0.0
+    }
+  ],
+  "capacity_rps": 8.993160663116393,
+  "capacity_tokens_per_sec": 874.8092697635639,
+  "lower_bound": false
+}

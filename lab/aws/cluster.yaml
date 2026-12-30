@@ -1,0 +1,15 @@
+# Real-GPU lab on AWS: two GPU types, one of each. About $1.80 an hour; delete it when done:
+#   eksctl delete cluster --name tokengrid-lab --region us-east-1
+#   eksctl create cluster -f lab/aws/cluster.yaml --kubeconfig lab/.kubeconfig-aws
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+metadata:
+  name: tokengrid-lab
+  region: us-east-1
+  tags: { project: tokengrid, purpose: real-gpu-lab }
+availabilityZones: [us-east-1a, us-east-1b]
+managedNodeGroups:
+  - { name: cpu, instanceType: m5.large, desiredCapacity: 1, volumeSize: 40 }
+  # GPU nodes get the EKS NVIDIA image, so drivers are already there.
+  - { name: a10g, instanceType: g5.xlarge, desiredCapacity: 1, volumeSize: 100, availabilityZones: [us-east-1a] }
+  - { name: t4, instanceType: g4dn.xlarge, desiredCapacity: 1, volumeSize: 100, availabilityZones: [us-east-1a] }

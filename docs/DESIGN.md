@@ -1,7 +1,7 @@
 # Design: a decision plane for inference
 
 Site: <https://dshakes.github.io/tokengrid/>. Docs: <https://dshakes.github.io/tokengrid/docs.html>. Components, one run step by step and the data model: <https://dshakes.github.io/tokengrid/architecture.html>.
-Status: every stage has a first cut that runs in a lab with simulated GPUs. Nothing has run on real GPUs.
+Status: every stage has a first cut that runs in a lab with simulated GPUs. One run has been made on real GPUs (an A10G and a T4 on AWS, `lab/aws/`).
 
 ## Thesis
 

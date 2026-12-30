@@ -60,7 +60,13 @@ pub fn place(
     let mut inventory: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
     let mut free: BTreeMap<(&str, &str), usize> = BTreeMap::new();
     for s in samples {
-        let cluster = split(&s.gpu).0;
+        // A GPU is `node/index`, or `cluster/node/index` from a multi-cluster read.
+        // Found on real GPUs: with one cluster the node name was taken for a cluster.
+        let cluster = if s.gpu.matches('/').count() >= 2 {
+            split(&s.gpu).0
+        } else {
+            ""
+        };
         let site = (cluster, s.gpu_type.as_str());
         if s.ts == latest && inventory.entry(site).or_default().insert(&s.gpu) && s.pod.is_empty() {
             *free.entry(site).or_default() += 1;
@@ -293,7 +299,7 @@ mod tests {
     #[test]
     fn gathers_a_model_into_one_cluster_and_points_the_gateway_there() {
         // 300 tokens/s over four GPUs rated 200: two are enough.
-        let s: Vec<Sample> = ["east/g0", "east/g1", "west/g0", "west/g1"]
+        let s: Vec<Sample> = ["east/n/0", "east/n/1", "west/n/0", "west/n/1"]
             .iter()
             .map(|g| sample(g, "A100", "m", 22_500.0))
             .collect();
@@ -310,7 +316,10 @@ mod tests {
             p.weights["m"],
             [("east".to_owned(), 100), ("west".to_owned(), 0)].into()
         );
-        assert_eq!(p.clusters["west"].changes[0].pods, vec!["g0-pod", "g1-pod"]);
+        assert_eq!(
+            p.clusters["west"].changes[0].pods,
+            vec!["n/0-pod", "n/1-pod"]
+        );
         assert_eq!(p.clusters["west"].gpus_freed, 2);
     }
 

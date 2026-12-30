@@ -298,6 +298,7 @@ helm -n &lt;your models&gt; install tokengrid deploy/chart \
 
 <section id="lab" data-group="Reference">
   <h2>What each lab script proves</h2>
+  <p id="aws-fact" class="callout"></p>
   <div class="tablewrap"><table>
     <tr><th>Script</th><th>Does</th><th>Runs in CI</th></tr>
     <tr><td><code>lab/up.sh</code></td><td>Creates the lab cluster and everything in it. Every version is pinned.</td><td>Yes</td></tr>
@@ -307,6 +308,7 @@ helm -n &lt;your models&gt; install tokengrid deploy/chart \
     <tr><td><code>lab/xc.sh</code></td><td>A second cluster with a different GPU type and the real Dynamo operator; measures, places, and moves a model across the two.</td><td>No</td></tr>
     <tr><td><code>lab/soak.sh</code></td><td>The controller with approval on a model used one minute in forty: it must sleep, be awake for the next burst, and lose no request.</td><td>No</td></tr>
     <tr><td><code>lab/react.sh</code></td><td>The fast path: a sleeping provider stays asleep while the gateway is quiet and is woken when requests arrive; a flooded model gets a second replica without waiting for the cycle.</td><td>No</td></tr>
+    <tr><td><code>lab/aws/</code></td><td>The real-GPU run: an EKS cluster with an A10G and a T4, real vLLM, the real DCGM exporter, an in-cluster load test, and the two measured curves. About $1.80 an hour.</td><td>No (costs money)</td></tr>
     <tr><td><code>lab/rollback.sh</code></td><td>Overloads a model, tells the agent to shrink it anyway, and requires the rollback, no further change, and a dry run on the next cycle.</td><td>No (calls the Claude API)</td></tr>
   </table></div>
 </section>
@@ -351,7 +353,7 @@ document.getElementById("filter").oninput = (e) => {
   secs.forEach((s, i) => { const hit = !q || s.textContent.toLowerCase().includes(q); s.classList.toggle("hide", !hit); links[i].classList.toggle("hide", !hit); });
 };
 const F = (window.TG || {}).facts || {};
-[["soak-fact", F.soakDoc], ["xc-fact", F.xcDoc], ["fleet-fact", F.fleetDoc], ["react-fact", F.reactDoc], ["investigate-fact", F.investigate]].forEach(([id, text]) => { const el = document.getElementById(id); if (text) el.innerHTML = "<b>In the lab.</b> " + text.replace(/`([^`]+)`/g, "<code>$1</code>"); else el.remove(); });
+[["soak-fact", F.soakDoc], ["xc-fact", F.xcDoc], ["fleet-fact", F.fleetDoc], ["react-fact", F.reactDoc], ["investigate-fact", F.investigate], ["aws-fact", F.awsDoc]].forEach(([id, text]) => { const el = document.getElementById(id); if (text) el.innerHTML = "<b>In the lab.</b> " + text.replace(/`([^`]+)`/g, "<code>$1</code>"); else el.remove(); });
 window.addCopy(document);
 </script>
 </body>

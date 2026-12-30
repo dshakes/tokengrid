@@ -1,8 +1,8 @@
 //! Prometheus input. Read-only: four range queries.
 //!
-//! Verified against the local lab (fake GPU operator and llm-d-inference-sim), not
-//! against real GPUs or a production exporter. Label names differ between installs. The
-//! joins assume DCGM series carry `Hostname`, `gpu`, `modelName` and `pod` (or
+//! Verified against the local lab (fake GPU operator and llm-d-inference-sim) and one
+//! AWS run (dcgm-exporter 4.10.0, vLLM 0.36.0). Label names differ between installs. The
+//! joins assume DCGM series carry `Hostname` (or `hostname`), `gpu`, `modelName` and `pod` (or
 //! `exported_pod`), and vLLM series carry `pod` and `model_name`. vLLM metric
 //! names are from the vLLM documentation (design/metrics).
 
@@ -14,7 +14,9 @@ use serde::Deserialize;
 
 use crate::{STEP_SECS, Sample};
 
-pub const Q_GPU: &str = "avg_over_time(DCGM_FI_DEV_GPU_UTIL[5m])";
+// dcgm-exporter 4.10 renamed the series and made it a ratio; older ones report percent.
+pub const Q_GPU: &str = "avg_over_time(DCGM_FI_DEV_GPU_UTIL[5m]) \
+     or avg_over_time(DCGM_FI_DEV_GPU_UTIL_RATIO[5m]) * 100";
 /// A model server that has never served a request exposes no token counter, so
 /// fall back to a gauge it always exposes. Without this its GPU reads as unallocated.
 pub const Q_TOKENS: &str = "sum by (pod, model_name) (increase(vllm:generation_tokens_total[5m])) \
@@ -133,7 +135,16 @@ pub fn samples_from(q: &Queried) -> Vec<Sample> {
             };
             out.push(Sample {
                 ts,
-                gpu: format!("{}/{}", label(s, "Hostname"), label(s, "gpu")),
+                // `hostname` since dcgm-exporter 4.10.
+                gpu: format!(
+                    "{}/{}",
+                    s.metric
+                        .get("Hostname")
+                        .or_else(|| s.metric.get("hostname"))
+                        .cloned()
+                        .unwrap_or_default(),
+                    label(s, "gpu")
+                ),
                 gpu_type: label(s, "modelName"),
                 model: model_of
                     .get(pod.as_str())

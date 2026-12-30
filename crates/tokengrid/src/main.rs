@@ -1519,7 +1519,7 @@ async fn checks(url: &str, ttft: &str, namespace: Option<&str>) -> Vec<Check> {
     line(
         true,
         "GPU metrics (NVIDIA DCGM exporter)",
-        count("count(DCGM_FI_DEV_GPU_UTIL)".into())
+        count("count(DCGM_FI_DEV_GPU_UTIL or DCGM_FI_DEV_GPU_UTIL_RATIO)".into())
             .await
             .map(|v| v > 0.0),
         "have Prometheus scrape the DCGM exporter (deploy/monitoring/README.md)",

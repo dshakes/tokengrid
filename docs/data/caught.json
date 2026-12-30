@@ -57,12 +57,30 @@
   "Found in a soak",
   "A model was woken minutes after it was put to sleep.",
   "Asleep, its latest five-minute step still held demand from before it slept, and the forecast treats the latest step as a floor. So the next cycle read its own sleep as a reason to wake.",
-  "For a model that is asleep, only demand still to come counts. Unit test added; the soak rerun is pending."
+  "For a model that is asleep, only demand still to come counts. Unit test added; the 55-minute soak rerun shows one sleep, one wake before the burst, one sleep."
  ],
  [
   "Found by the investigator",
   "A rollback could not be explained afterwards.",
   "The rollback removes the pods that never became ready, and with them the scheduler's message saying why.",
   "The reason is read before the rollback and recorded with it: `only 3 of 5 replicas became ready: 0/3 nodes are available: 1 Insufficient nvidia.com/gpu`."
+ ],
+ [
+  "Found in a soak",
+  "A model whose traffic had been moved away was woken for nothing.",
+  "The forecast looks one period back. Forty minutes earlier that copy still had traffic, before the gateway moved it to the other cluster, so it was woken, found idle and slept again.",
+  "Not fixed. The forecast does not know a route's weight is zero; it costs one wake per period until the history ages out."
+ ],
+ [
+  "Found on real GPUs",
+  "The current NVIDIA exporter was not recognised.",
+  "dcgm-exporter 4.10 renamed `DCGM_FI_DEV_GPU_UTIL` to `DCGM_FI_DEV_GPU_UTIL_RATIO`, changed it from percent to a ratio, and lower-cased the `Hostname` label. `doctor` said there were no GPU metrics.",
+  "Both names, both scales and both labels are read. Rerun on AWS: `doctor` passes and the report shows the A10G and the T4."
+ ],
+ [
+  "Found on real GPUs",
+  "With one cluster, placement called each node a cluster.",
+  "A GPU is named `node/index`, and placement took the part before the first slash as the cluster. The lab had hidden it.",
+  "A cluster prefix is only read from `cluster/node/index`. Unit test data now uses real name shapes."
  ]
 ]

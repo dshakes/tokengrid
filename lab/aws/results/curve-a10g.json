@@ -1,0 +1,58 @@
+{
+  "model": "lab/chat",
+  "gpu_type": "NVIDIA A10G",
+  "ttft_target": 1.0,
+  "points": [
+    {
+      "rate": 3.581962879989995,
+      "ttft_p95": 0.04582220815007645,
+      "output_tokens_per_sec": 363.66515543567425,
+      "error_rate": 0.0
+    },
+    {
+      "rate": 8.135004807993909,
+      "ttft_p95": 0.05124823549996334,
+      "output_tokens_per_sec": 801.3325623630266,
+      "error_rate": 0.0
+    },
+    {
+      "rate": 15.483360467723443,
+      "ttft_p95": 0.06221648679996861,
+      "output_tokens_per_sec": 1514.3062119982585,
+      "error_rate": 0.0
+    },
+    {
+      "rate": 23.400445835903618,
+      "ttft_p95": 0.07974982400000952,
+      "output_tokens_per_sec": 2331.0821096242516,
+      "error_rate": 0.0
+    },
+    {
+      "rate": 32.09572342100178,
+      "ttft_p95": 0.1339968450000242,
+      "output_tokens_per_sec": 3156.224914410131,
+      "error_rate": 0.0
+    },
+    {
+      "rate": 39.29002149453786,
+      "ttft_p95": 0.31153549600010133,
+      "output_tokens_per_sec": 3836.613834572815,
+      "error_rate": 0.0
+    },
+    {
+      "rate": 39.62360513247756,
+      "ttft_p95": 0.2830253281001205,
+      "output_tokens_per_sec": 3879.09841909585,
+      "error_rate": 0.0
+    },
+    {
+      "rate": 42.47347618464092,
+      "ttft_p95": 0.5432410144998698,
+      "output_tokens_per_sec": 4241.34671511267,
+      "error_rate": 0.0
+    }
+  ],
+  "capacity_rps": 42.47347618464092,
+  "capacity_tokens_per_sec": 4241.34671511267,
+  "lower_bound": true
+}

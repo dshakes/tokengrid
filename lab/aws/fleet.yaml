@@ -1,0 +1,94 @@
+# Real-GPU lab: the same small model served by vLLM on an A10G and on a T4, with a
+# light steady load on each. Qwen2.5 1.5B Instruct is ungated, so no token is needed.
+apiVersion: v1
+kind: Namespace
+metadata: { name: lab }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: chat-a10g, namespace: lab }
+spec:
+  replicas: 1
+  strategy: { rollingUpdate: { maxSurge: 0, maxUnavailable: 1 } }
+  selector: { matchLabels: { app: chat-a10g } }
+  template:
+    metadata:
+      labels: { app: chat-a10g }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8000" }
+    spec:
+      nodeSelector: { node.kubernetes.io/instance-type: g5.xlarge }
+      tolerations: [{ key: nvidia.com/gpu, operator: Exists }]
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:latest
+          args: ["--model", "Qwen/Qwen2.5-1.5B-Instruct", "--served-model-name", "lab/chat", "--port", "8000", "--max-model-len", "4096"]
+          ports: [{ containerPort: 8000 }]
+          resources: { limits: { nvidia.com/gpu: 1 } }
+          readinessProbe: { httpGet: { path: /health, port: 8000 }, periodSeconds: 5, failureThreshold: 120 }
+          volumeMounts: [{ name: shm, mountPath: /dev/shm }]
+      volumes: [{ name: shm, emptyDir: { medium: Memory, sizeLimit: 2Gi } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: chat-a10g, namespace: lab }
+spec: { selector: { app: chat-a10g }, ports: [{ port: 8000 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: chat-t4, namespace: lab }
+spec:
+  replicas: 1
+  strategy: { rollingUpdate: { maxSurge: 0, maxUnavailable: 1 } }
+  selector: { matchLabels: { app: chat-t4 } }
+  template:
+    metadata:
+      labels: { app: chat-t4 }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8000" }
+    spec:
+      nodeSelector: { node.kubernetes.io/instance-type: g4dn.xlarge }
+      tolerations: [{ key: nvidia.com/gpu, operator: Exists }]
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:latest
+          args: ["--model", "Qwen/Qwen2.5-1.5B-Instruct", "--served-model-name", "lab/chat", "--port", "8000", "--max-model-len", "4096"]
+          ports: [{ containerPort: 8000 }]
+          resources: { limits: { nvidia.com/gpu: 1 } }
+          readinessProbe: { httpGet: { path: /health, port: 8000 }, periodSeconds: 5, failureThreshold: 120 }
+          volumeMounts: [{ name: shm, mountPath: /dev/shm }]
+      volumes: [{ name: shm, emptyDir: { medium: Memory, sizeLimit: 2Gi } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: chat-t4, namespace: lab }
+spec: { selector: { app: chat-t4 }, ports: [{ port: 8000 }] }
+---
+# Two clients on each copy.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: loadgen, namespace: lab }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: loadgen } }
+  template:
+    metadata: { labels: { app: loadgen } }
+    spec:
+      nodeSelector: { node.kubernetes.io/instance-type: m5.large }
+      containers:
+        - name: load
+          image: curlimages/curl:8.11.1
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              for s in chat-a10g chat-t4; do for i in 1 2; do (while true; do curl -s -o /dev/null -m 60 http://$s.lab.svc:8000/v1/completions -H 'content-type: application/json' \
+                -d '{"model":"lab/chat","max_tokens":100,"prompt":"Write a short note about GPUs."}' || sleep 2; sleep 1; done) & done; done; wait
+---
+# The pod the load test runs from, so the laptop's link is not what is measured.
+apiVersion: v1
+kind: Pod
+metadata: { name: perf, namespace: lab }
+spec:
+  nodeSelector: { node.kubernetes.io/instance-type: m5.large }
+  containers:
+    - name: perf
+      image: python:3.12-slim
+      command: ["/bin/sh", "-c", "pip install -q inference-perf==0.7.1 && sleep infinity"]
