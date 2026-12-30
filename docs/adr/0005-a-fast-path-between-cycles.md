@@ -19,7 +19,10 @@ change without waiting for the plan:
   engineer's query returns a value above zero, for example a gateway's count of
   requests for that model in the last minute.
 
-Limits, in code: scale-ups only; one per target per cycle; through the same
+Limits, in code: scale-ups only; one per target per cycle; at most
+`--react-max` (default 2) replicas above the count first found, so pods that are
+ready and still queueing cannot grow a target without end; never a Deployment
+that an HPA or KEDA scales (those are steered by their bounds); through the same
 apply loop, so a replica that never becomes ready is rolled back and the
 controller drops to proposing; a dry run without `--approve`. These changes are
 judged on readiness alone, not latency: under a surge latency is already off

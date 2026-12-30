@@ -69,7 +69,7 @@
   "Found in a soak",
   "A model whose traffic had been moved away was woken for nothing.",
   "The forecast looks one period back. Forty minutes earlier that copy still had traffic, before the gateway moved it to the other cluster, so it was woken, found idle and slept again.",
-  "Not fixed. The forecast does not know a route's weight is zero; it costs one wake per period until the history ages out."
+  "The forecast now stops waking for a pattern once the model has been awake and idle at that point two periods running, so a moved model costs at most two wakes instead of one every period. Unit test; not soaked again."
  ],
  [
   "Found on real GPUs",
@@ -82,5 +82,17 @@
   "With one cluster, placement called each node a cluster.",
   "A GPU is named `node/index`, and placement took the part before the first slash as the cluster. The lab had hidden it.",
   "A cluster prefix is only read from `cluster/node/index`. Unit test data now uses real name shapes."
+ ],
+ [
+  "Found by review",
+  "The fleet agent could apply a rollout out of order.",
+  "The steps came back as grow, move traffic, shrink, but only the prompt asked for that order. An independent review of the write paths found the gate would accept a shrink first.",
+  "The gate refuses a step while an earlier step for the same model is unapplied. Unit test: a shrink and a weight change are refused until the grow is done."
+ ],
+ [
+  "Found by review",
+  "The fast path had no ceiling.",
+  "Pods that were ready and still queueing would gain a replica every cycle, and it would add replicas to a Deployment an autoscaler owns.",
+  "At most `--react-max` above the count first found; autoscaled Deployments are skipped. A KEDA floor above its ceiling is refused before it is written."
  ]
 ]

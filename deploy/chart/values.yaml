@@ -17,6 +17,28 @@ interval: 300
 goal: ""
 claudeSecret: tokengrid-claude
 
+# A hub: one agent over several clusters instead of this one. Needs `goal`.
+# Each cluster's kubeconfig is a key of the Secret, named after the cluster:
+#   kubectl create secret generic tokengrid-clusters --from-file=east=east.kubeconfig --from-file=west=west.kubeconfig
+# Give each kubeconfig a namespaced Role like this chart's, not cluster-admin (ADR 0004).
+fleet:
+  kubeconfigSecret: ""
+  # - { name: east, prometheus: "http://prometheus.east:9090" }
+  clusters: []
+  # The gateway that splits a model across the clusters: CLUSTER:GATEWAY=MODEL.
+  gateway: ""
+  # GPU prices (as for `place`), in a ConfigMap with a key named prices.json:
+  #   kubectl create configmap tokengrid-prices --from-file=prices.json
+  pricesConfigMap: ""
+
+# Let the operator agent (`goal`, one cluster) measure a model it cannot size, by running
+# a Job in this namespace: at most one per run, and only with approve. The Job is yours,
+# a batch/v1 Job as JSON under the key job.json (see lab/measure-job.json):
+#   kubectl create configmap tokengrid-measure --from-file=job.json
+# Its pod's log must be the capacity curve. The curve is saved into curves.configMap.
+measure:
+  jobConfigMap: ""
+
 # Options placed before the command, for example ["--forecast-mins=15"].
 globalArgs: []
 # Options placed after the command, for example ["--batch-quota=batch/a100=A100"].

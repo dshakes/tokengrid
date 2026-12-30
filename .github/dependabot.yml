@@ -1,5 +1,9 @@
 version: 2
 updates:
-  - { package-ecosystem: docker, directory: "/", schedule: { interval: weekly } }
+  # The Rust image moves with rust-toolchain.toml, by hand: a newer compiler can fail the lint gate.
+  - package-ecosystem: docker
+    directory: "/"
+    schedule: { interval: weekly }
+    ignore: [{ dependency-name: rust }]
   - { package-ecosystem: github-actions, directory: "/", schedule: { interval: weekly } }
   - { package-ecosystem: cargo, directory: "/", schedule: { interval: weekly } }

@@ -53,11 +53,29 @@ impl Forecast {
         // further than the horizon: a burst must not fall in that gap.
         while t <= latest + STEP_SECS + self.horizon_secs.max(STEP_SECS) {
             let mut past = t - season;
+            // Seasons, most recent first, in which the model was up at this point
+            // and served nothing.
+            let mut quiet = 0;
             while past + STEP_SECS >= first {
                 // One step of slack either side: real periods drift.
-                for near in [past - STEP_SECS, past, past + STEP_SECS] {
-                    if (first..=latest).contains(&near) {
-                        peak = peak.max(at(near));
+                let near = [past - STEP_SECS, past, past + STEP_SECS];
+                let seen: Vec<f64> = near
+                    .iter()
+                    .filter(|n| (first..=latest).contains(*n))
+                    .filter_map(|n| by_step.get(n).copied())
+                    .collect();
+                peak = seen.iter().copied().fold(peak, f64::max);
+                // Waking is for demand still to come. Two periods in a row awake
+                // and idle here mean the pattern has ended (the traffic moved, or
+                // stopped): older periods no longer argue for a wake.
+                if !floor && !seen.is_empty() {
+                    if seen.iter().all(|v| *v <= 0.0) {
+                        quiet += 1;
+                        if quiet == 2 {
+                            break;
+                        }
+                    } else {
+                        quiet = 0;
                     }
                 }
                 past -= season;
@@ -94,6 +112,27 @@ mod tests {
 
     fn series(points: &[(i64, f64)]) -> HashMap<i64, f64> {
         points.iter().copied().collect()
+    }
+
+    #[test]
+    fn ahead_stops_waking_for_a_pattern_that_ended_two_periods_ago() {
+        // Hourly season. Busy at the same point three and four hours ago, then
+        // awake and idle there for the last two hours.
+        let f = Forecast {
+            horizon_secs: 300,
+            season_secs: 3600,
+        };
+        let mut pts = vec![(300, 900.0), (3900, 900.0), (7500, 0.0), (11_100, 0.0)];
+        assert_eq!(f.ahead(&series(&pts), 0, 14_400), Some(0.0));
+        // Idle for one period only: still woken.
+        pts[2] = (7500, 900.0);
+        assert!(f.ahead(&series(&pts), 0, 14_400).is_some_and(|v| v > 0.0));
+        // Asleep (no samples) rather than idle: the older periods still count.
+        let asleep = [(300, 900.0), (3900, 900.0)];
+        assert!(
+            f.ahead(&series(&asleep), 0, 14_400)
+                .is_some_and(|v| v > 0.0)
+        );
     }
 
     #[test]

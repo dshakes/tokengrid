@@ -20,7 +20,8 @@ agent with the same gate (ADR 0002) over several clusters.
 - A target is `CLUSTER:TARGET`. The agent can only apply a step that
   `plan_changes` returned in this run; there is no `--allow` range here.
 - The plan is `place`, in rollout order: scale-ups, then gateway weights, then
-  scale-downs.
+  scale-downs. The gate enforces the order per model: a later step is refused
+  while an earlier one for the same model has not been applied.
 - Each change is verified against the latency of the cluster it was made in, and
   rolled back there on a miss.
 - A rollback or failure in any cluster stops changes in all of them.
@@ -31,7 +32,8 @@ agent with the same gate (ADR 0002) over several clusters.
 - One run moves a model between clusters, where before it took three commands.
 - The process's reach is the union of the kubeconfigs it is given. Use a
   namespaced Role per cluster, as the chart does, not an admin kubeconfig.
-- It is a command-line run. The chart still deploys one controller per cluster;
-  a hub that holds every cluster's credentials in-cluster is not built.
+- The chart can run it as a hub (`fleet.clusters`): one pod, one mounted
+  kubeconfig per cluster from a Secret, repeating every `interval`. After a
+  rollback in any cluster the hub only proposes.
 - If the process dies between the weight change and the scale-down, the fleet is
   left over-provisioned, not under: the order guarantees that.

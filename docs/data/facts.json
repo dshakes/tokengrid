@@ -28,6 +28,64 @@
     16,
     0
    ]
+  ],
+  "fleet": [
+   [
+    "gateway weight · east",
+    50,
+    100
+   ],
+   [
+    "gateway weight · west",
+    50,
+    0
+   ],
+   [
+    "replicas · east",
+    2,
+    1
+   ],
+   [
+    "replicas · west",
+    1,
+    0
+   ]
+  ],
+  "react": [
+   [
+    "wake after the first request",
+    0,
+    6
+   ],
+   [
+    "second replica after a flood",
+    0,
+    27
+   ]
+  ],
+  "bounds": [
+   [
+    "HPA floor · tail-a",
+    1,
+    2
+   ],
+   [
+    "replicas the HPA runs",
+    1,
+    2
+   ]
+  ],
+  "aws": [
+   [
+    "A10G (at least)",
+    0,
+    4241
+   ],
+   [
+    "T4",
+    0,
+    875
+   ]
   ]
  },
  "soak": "55-minute soak, one burst every 40 minutes: asleep **32** of 55 minutes, woken ahead of the burst, **0** of 5 requests failed.",
@@ -35,7 +93,11 @@
  "measure": "The agent can run this itself: told that `tail-a` had no curve, it ran the load test, got **214** tokens/s on L40S, saved the curve and changed nothing else (6 turns, 27,075 tokens).",
  "fleetDoc": "One run against the two lab clusters: the agent set the gateway weights from 50 : 50 to 100 : 0, then took the east copy from 2 replicas to 1 and the west copy from 1 to 0. Four changes in two clusters, each verified, in 9 turns and 51,194 tokens.",
  "investigate": "Run on a real rollback in the lab (a scale-up with no free GPU), the investigator read the journal and the pods, named the missing A100 as the likely cause, said what it could not confirm, and proposed one next step. 4 turns, 20,867 tokens, no change attempted.",
- "reactDoc": "With both stand-in providers at zero and the gateway quiet, the provider stayed asleep for 45 seconds; once requests for `chat` reached the gateway it was awake and ready 6 seconds later in two runs and 30 in a third. Twenty-four clients on a model that serves eight at a time got a second replica 27 seconds after the flood began. `lab/react.sh` repeats it.",
+ "reactDoc": "With both stand-in providers at zero and the gateway quiet, the provider stayed asleep for 45 seconds; once requests for `chat` reached the gateway it was awake and ready 6 to 30 seconds later across four runs. Twenty-four clients on a model that serves eight at a time got a second replica 24 to 27 seconds after the flood began. `lab/react.sh` repeats it.",
  "aws": "On AWS, real vLLM 0.36.0 serving Qwen2.5 1.5B on one A10G and one T4, read through the real DCGM exporter 4.10.0: the A10G held at least **4,241** tokens/s inside a 1-second first-token target and the T4 **875**. Placement put everything on the A10G ($1.53 → $1.01 an hour), the agent freed the idle T4 with one verified change, a wake had the model ready in **106 s**, and a scale-up with no free GPU was rolled back.",
- "awsDoc": "One run on AWS (EKS, one g5.xlarge and one g4dn.xlarge, about 75 minutes): vLLM 0.36.0 serving Qwen2.5 1.5B Instruct, NVIDIA DCGM exporter 4.10.0. Measured capacity inside a 1-second first-token target: at least 4,241 tokens/s on the A10G (the load generator topped out first) and 875 on the T4. `place` put the model on the A10G, $1.53 to $1.01 an hour. The operator agent freed the idle T4 in one verified change (6 turns, 30,659 tokens). Waking it took 106 seconds from pod creation to ready. Asking for a second A10G replica was rolled back with the scheduler's reason. The manifests and the two curves are in `lab/aws/`."
+ "awsDoc": "One run on AWS (EKS, one g5.xlarge and one g4dn.xlarge, about 75 minutes): vLLM 0.36.0 serving Qwen2.5 1.5B Instruct, NVIDIA DCGM exporter 4.10.0. Measured capacity inside a 1-second first-token target: at least 4,241 tokens/s on the A10G (the load generator topped out first) and 875 on the T4. `place` put the model on the A10G, $1.53 to $1.01 an hour. The operator agent freed the idle T4 in one verified change (6 turns, 30,659 tokens). Waking it took 106 seconds from pod creation to ready. Asking for a second A10G replica was rolled back with the scheduler's reason. The manifests and the two curves are in `lab/aws/`.",
+ "bounds": "Run live: raising an HPA's floor to 2 was verified and the HPA added the replica; a ceiling below the floor was refused and rolled back. The same on a KEDA 2.21.2 ScaledObject.",
+ "fleetHalt": "Forced live: with the destination cluster cordoned, the fleet agent's first change (west 0 to 4 replicas) was **rolled back** with the scheduler's reason, it was refused any further change, and replicas and gateway weights in both clusters were as before. `lab/fleet-halt.sh` repeats it.",
+ "hub": "Installed from the chart in the east lab cluster with one service-account kubeconfig per cluster, the hub's first run read both clusters and journaled its result. Its credentials can patch Deployments in its namespace and cannot read Secrets or touch another namespace. `lab/hub.sh` repeats it.",
+ "measureJob": "Run live twice: the agent found `lab/tail-a` without a curve, ran the Job, read **222** and then **205** tokens/s per replica from its log, saved the curve to the ConfigMap, and the Job was deleted. `lab/measure-job.sh` repeats it."
 }

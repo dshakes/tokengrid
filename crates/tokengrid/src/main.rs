@@ -197,6 +197,10 @@ enum Source {
         /// One such change per target per cycle. 0 turns it off.
         #[arg(long, default_value_t = 0)]
         react: u64,
+        /// The most replicas `--react` may add to one target above the count it first
+        /// found there. Scaling back down is the regular cycle's job.
+        #[arg(long, default_value_t = 2)]
+        react_max: i32,
         /// `TARGET=PROMQL`: wake TARGET from zero when the query returns a value above
         /// zero, such as a gateway's count of requests for that model in the last minute.
         #[arg(long, value_name = "TARGET=PROMQL")]
@@ -264,6 +268,15 @@ enum Source {
         /// curve is saved to `--curves`. See `lab/measure.sh`.
         #[arg(long, value_name = "PROGRAM")]
         measure_cmd: Option<PathBuf>,
+        /// As `--measure-cmd`, run in the cluster: a `batch/v1` Job (a JSON file) whose
+        /// pod's log is the capacity curve. Every container gets `TOKENGRID_MODEL` and
+        /// `TOKENGRID_GPU_TYPE`. Up to 30 minutes. See `lab/measure-job.json`.
+        #[arg(long, value_name = "FILE", conflicts_with = "measure_cmd")]
+        measure_job: Option<PathBuf>,
+        /// Save a measured curve in this `ConfigMap` instead of `--curves`, for a pod
+        /// that mounts its curves read-only.
+        #[arg(long, value_name = "NAME")]
+        curves_configmap: Option<String>,
         #[command(flatten)]
         act: Act,
     },
@@ -300,6 +313,10 @@ enum Source {
         /// after each: `CLUSTER:GATEWAY=MODEL`.
         #[arg(long, value_name = "CLUSTER:GATEWAY=MODEL")]
         gateway: Option<String>,
+        /// Keep operating: run again every this many seconds. After a rollback in any
+        /// cluster, later runs are dry runs.
+        #[arg(long)]
+        every: Option<u64>,
         #[arg(long, default_value_t = 6)]
         max_changes: usize,
         #[arg(long, default_value_t = 24)]
@@ -377,7 +394,6 @@ enum Source {
         #[arg(long)]
         curves: Option<PathBuf>,
     },
-    /// First run: check that everything Tokengrid needs is reachable and say what to do next.
     /// What a scraped `LiteLLM` gateway sent to each provider, hosted APIs included:
     /// requests, failures and output tokens per provider and route.
     Providers {
@@ -395,6 +411,7 @@ enum Source {
         #[arg(long, default_value = "tokengrid-onboarding")]
         out: PathBuf,
     },
+    /// First run: check that everything Tokengrid needs is reachable and say what to do next.
     Doctor {
         #[arg(long)]
         url: String,
@@ -716,7 +733,9 @@ struct ClusterHands<'a> {
     approve: bool,
     /// The engineer's load test, and where its curves go.
     measure_cmd: Option<&'a std::path::Path>,
+    measure_job: Option<&'a std::path::Path>,
     curves: Option<&'a std::path::Path>,
+    curves_configmap: Option<&'a str>,
     /// Load test windows, so later cycles do not read the test as demand.
     tested: &'a mut Vec<(i64, i64)>,
 }
@@ -754,32 +773,55 @@ impl agent::Hands for ClusterHands<'_> {
 
     /// The last few journal entries, cut down to what was changed and how it went.
     async fn measure(&mut self, model: &str, gpu_type: &str) -> Result<String> {
-        let (Some(cmd), Some(dir)) = (self.measure_cmd, self.curves) else {
-            bail!("the engineer configured no measurement: it needs --measure-cmd and --curves");
-        };
+        if self.measure_cmd.is_none() && self.measure_job.is_none() {
+            bail!("the engineer configured no measurement");
+        }
+        if self.curves.is_none() && self.curves_configmap.is_none() {
+            bail!(
+                "a measurement needs somewhere to save its curve: --curves or --curves-configmap"
+            );
+        }
         if !self.approve {
             return Ok(format!(
                 "dry run, not approved: would run the load test on {model} ({gpu_type})"
             ));
         }
         let start = now();
-        // ponytail: blocks this single-purpose process for the length of the test.
-        // No shell: the two names are arguments, and the agent may only name a pair the metrics show.
-        let out = std::process::Command::new(cmd)
-            .args([model, gpu_type])
-            .output()
-            .with_context(|| format!("running {}", cmd.display()))?;
-        self.tested.push((start, now()));
-        if !out.status.success() {
+        // The agent may only name a pair the metrics show, and the names travel as
+        // arguments or environment values, never through a shell or a template.
+        let out = if let Some(job) = self.measure_job {
+            let manifest = serde_json::from_slice(&std::fs::read(job)?)
+                .with_context(|| format!("{} is not JSON", job.display()))?;
+            let env = [("TOKENGRID_MODEL", model), ("TOKENGRID_GPU_TYPE", gpu_type)];
+            let log = self
+                .cluster
+                .run_job(manifest, &env, std::time::Duration::from_mins(30))
+                .await;
+            self.tested.push((start, now()));
+            log.context("the load test failed")?.into_bytes()
+        } else if let Some(cmd) = self.measure_cmd {
+            // ponytail: blocks this single-purpose process for the length of the test.
+            let out = std::process::Command::new(cmd)
+                .args([model, gpu_type])
+                .output()
+                .with_context(|| format!("running {}", cmd.display()))?;
+            self.tested.push((start, now()));
+            if !out.status.success() {
+                bail!(
+                    "the load test failed: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                        .lines()
+                        .last()
+                        .unwrap_or("no output")
+                );
+            }
+            out.stdout
+        } else {
             bail!(
-                "the load test failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-                    .lines()
-                    .last()
-                    .unwrap_or("no output")
+                "the engineer configured no measurement: it needs --measure-cmd or --measure-job"
             );
-        }
-        let curve: curve::Curve = serde_json::from_slice(&out.stdout)
+        };
+        let curve: curve::Curve = serde_json::from_slice(&out)
             .context("the measurement command must print one capacity curve as JSON")?;
         ensure!(
             curve.model == model && curve.gpu_type == gpu_type,
@@ -791,7 +833,13 @@ impl agent::Hands for ClusterHands<'_> {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect();
-        std::fs::write(dir.join(format!("{name}.json")), &out.stdout)?;
+        if let Some(map) = self.curves_configmap {
+            self.cluster
+                .put_config(map, &format!("{name}.json"), &String::from_utf8_lossy(&out))
+                .await?;
+        } else if let Some(dir) = self.curves {
+            std::fs::write(dir.join(format!("{name}.json")), &out)?;
+        }
         Ok(serde_json::json!({
             "capacity_tokens_per_sec": curve.capacity_tokens_per_sec,
             "lower_bound": curve.lower_bound,
@@ -1054,13 +1102,13 @@ fn show_entry(e: &agent::Entry) {
 }
 
 /// The site controller. Returns only on `once`, or when a change could not be undone.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn run_loop(
     cli: &Cli,
     hours: f64,
     interval: u64,
     once: bool,
-    (react_every, wake_on): (u64, &[String]),
+    (react_every, react_max, wake_on): (u64, i32, &[String]),
     max_changes: usize,
     batch_quota: &[String],
     targets: &[String],
@@ -1075,6 +1123,7 @@ async fn run_loop(
         .unwrap_or_default();
     let client = cli.agent.then(claude).transpose()?;
     let mut acting = act.approve;
+    let mut react_base = std::collections::BTreeMap::new();
     loop {
         let cycle = trace::span("tokengrid.cycle", []);
         let read = async {
@@ -1152,7 +1201,7 @@ async fn run_loop(
                 &cluster,
                 act,
                 wake_on,
-                &mut reacted,
+                (&mut reacted, &mut react_base, react_max),
                 acting,
                 cli.journal.as_deref(),
             )
@@ -1206,7 +1255,11 @@ async fn react(
     cluster: &k8s::Deployments,
     act: &Act,
     wake_on: &[String],
-    reacted: &mut std::collections::BTreeSet<String>,
+    (reacted, base, max_extra): (
+        &mut std::collections::BTreeSet<String>,
+        &mut std::collections::BTreeMap<String, i32>,
+        i32,
+    ),
     approve: bool,
     journal: Option<&std::path::Path>,
 ) -> Result<bool> {
@@ -1219,7 +1272,21 @@ async fn react(
             continue;
         };
         if steps.iter().all(|s| s.target != target) && !reacted.contains(&target) {
+            // An autoscaler owns these replicas and is already reacting: adding one
+            // here would only be undone. Move its bounds with hpa/ or keda/ targets.
+            if cluster.autoscaled(&target).await {
+                continue;
+            }
             let from = cluster.get(&target).await?;
+            // Pods that are ready and still queueing would otherwise gain a replica
+            // every cycle for as long as the regular cycle does not scale back.
+            let floor = base.entry(target.clone()).or_insert(from);
+            *floor = (*floor).min(from);
+            if from - *floor >= max_extra {
+                eprintln!("{target} is queueing but --react-max {max_extra} is reached");
+                reacted.insert(target);
+                continue;
+            }
             steps.push(Step {
                 model: target.clone(),
                 target,
@@ -1726,6 +1793,7 @@ async fn run(cli: &Cli) -> Result<u8> {
             interval,
             once,
             react,
+            react_max,
             wake_on,
             max_changes,
             batch_quota,
@@ -1737,7 +1805,7 @@ async fn run(cli: &Cli) -> Result<u8> {
                 *hours,
                 *interval,
                 *once,
-                (*react, wake_on),
+                (*react, *react_max, wake_on),
                 *max_changes,
                 batch_quota,
                 target,
@@ -1773,6 +1841,7 @@ async fn run(cli: &Cli) -> Result<u8> {
             let gate = agent::Gate {
                 ranges: Vec::new(),
                 max_changes: 0,
+                ordered: false,
             };
             let mut tested = Vec::new();
             let mut hands = ClusterHands {
@@ -1783,6 +1852,8 @@ async fn run(cli: &Cli) -> Result<u8> {
                 journal: cli.journal.as_deref(),
                 approve: false,
                 measure_cmd: None,
+                measure_job: None,
+                curves_configmap: None,
                 curves: None,
                 tested: &mut tested,
             };
@@ -1820,6 +1891,7 @@ async fn run(cli: &Cli) -> Result<u8> {
             hours,
             prices,
             gateway,
+            every,
             max_changes,
             turns,
             ttft,
@@ -1854,36 +1926,10 @@ async fn run(cli: &Cli) -> Result<u8> {
                 .iter()
                 .map(|s| format!("{}={}", s.name, s.prom))
                 .collect();
-            let samples = drop_windows(
-                prom::samples(&urls, *hours, ttft).await?,
-                &cli.exclude_window,
-            );
-            let curves = cli
-                .curves
-                .as_deref()
-                .map(curve::load_dir)
-                .transpose()?
-                .unwrap_or_default();
-            let evidence = agent::Evidence {
-                samples: &samples,
-                curves: &curves,
-                light: cli.light,
-                forecast: forecast(cli),
-            };
             let gate = agent::Gate {
                 ranges: Vec::new(),
                 max_changes: *max_changes,
-            };
-            let mut hands = FleetHands {
-                sites: &sites,
-                cli,
-                hours: *hours,
-                ttft,
-                min_share: *min_share,
-                settle: *settle,
-                prices: prices.as_deref(),
-                gateway,
-                approve: *approve,
+                ordered: true,
             };
             let limits = agent::Limits {
                 max_turns: *turns,
@@ -1897,27 +1943,65 @@ async fn run(cli: &Cli) -> Result<u8> {
                     .collect::<Vec<_>>()
                     .join(", ")
             );
-            let op = agent::operate(
-                &claude()?,
-                &evidence,
-                &goal,
-                &gate,
-                &mut hands,
-                limits,
-                show_entry,
-            )
-            .await?;
-            let out = serde_json::json!({ "operate": &op, "dry_run": !approve });
-            if let Some(path) = cli.journal.as_deref() {
-                journal::append(path, &out)?;
+            let client = claude()?;
+            let mut approve = *approve;
+            loop {
+                let _cycle = trace::span("tokengrid.cycle", []);
+                let cycle = async {
+                    let samples = drop_windows(
+                        prom::samples(&urls, *hours, ttft).await?,
+                        &cli.exclude_window,
+                    );
+                    let curves = cli
+                        .curves
+                        .as_deref()
+                        .map(curve::load_dir)
+                        .transpose()?
+                        .unwrap_or_default();
+                    let evidence = agent::Evidence {
+                        samples: &samples,
+                        curves: &curves,
+                        light: cli.light,
+                        forecast: forecast(cli),
+                    };
+                    let mut hands = FleetHands {
+                        sites: &sites,
+                        cli,
+                        hours: *hours,
+                        ttft,
+                        min_share: *min_share,
+                        settle: *settle,
+                        prices: prices.as_deref(),
+                        gateway,
+                        approve,
+                    };
+                    let op = agent::operate(
+                        &client, &evidence, &goal, &gate, &mut hands, limits, show_entry,
+                    )
+                    .await?;
+                    let out = serde_json::json!({ "operate": &op, "dry_run": !approve });
+                    if let Some(path) = cli.journal.as_deref() {
+                        journal::append(path, &out)?;
+                    }
+                    println!("{}", serde_json::to_string_pretty(&out)?);
+                    let rolled_back = op.changes.iter().any(|c| c.applied.stops_changes());
+                    anyhow::Ok((rolled_back, op.finish.is_some()))
+                };
+                let Some(every) = every else {
+                    let (rolled_back, finished) = cycle.await?;
+                    return Ok(if rolled_back { 2 } else { code(finished, 3) });
+                };
+                match cycle.await {
+                    Ok((true, _)) if approve => {
+                        eprintln!("a change was rolled back or failed: dry runs only from here on");
+                        approve = false;
+                    }
+                    Ok(_) => {}
+                    // One cluster's metrics being away must not end the controller.
+                    Err(e) => eprintln!("cycle skipped: {e:#}"),
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(*every)).await;
             }
-            println!("{}", serde_json::to_string_pretty(&out)?);
-            let rolled_back = op.changes.iter().any(|c| c.applied.stops_changes());
-            return Ok(if rolled_back {
-                2
-            } else {
-                code(op.finish.is_some(), 3)
-            });
         }
         Source::Place {
             url,
@@ -1941,12 +2025,15 @@ async fn run(cli: &Cli) -> Result<u8> {
             batch_quota,
             target,
             measure_cmd,
+            measure_job,
+            curves_configmap,
             act,
         } => {
             let mut tested = cli.exclude_window.clone();
             let gate = agent::Gate {
                 ranges: allow.iter().map(|a| range(a)).collect::<Result<_>>()?,
                 max_changes: *max_changes,
+                ordered: false,
             };
             let cluster = k8s::Deployments::new(&act.namespace).await?;
             let client = claude()?;
@@ -1982,7 +2069,9 @@ async fn run(cli: &Cli) -> Result<u8> {
                     journal: cli.journal.as_deref(),
                     approve,
                     measure_cmd: measure_cmd.as_deref(),
+                    measure_job: measure_job.as_deref(),
                     curves: cli.curves.as_deref(),
+                    curves_configmap: curves_configmap.as_deref(),
                     tested: &mut tested,
                 };
                 let op = agent::operate(

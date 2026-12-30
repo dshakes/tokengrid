@@ -1,0 +1,60 @@
+{
+ "apiVersion": "batch/v1",
+ "kind": "Job",
+ "metadata": {
+  "name": "tokengrid-measure"
+ },
+ "spec": {
+  "backoffLimit": 0,
+  "activeDeadlineSeconds": 1500,
+  "ttlSecondsAfterFinished": 600,
+  "template": {
+   "spec": {
+    "restartPolicy": "Never",
+    "volumes": [
+     {
+      "name": "out",
+      "emptyDir": {}
+     }
+    ],
+    "initContainers": [
+     {
+      "name": "load",
+      "image": "python:3.12-slim",
+      "command": [
+       "/bin/sh",
+       "-ec",
+       "NAME=${TOKENGRID_MODEL#lab/}\ncase \"$NAME\" in *[!a-z0-9-]*|\"\") echo \"unexpected model name\" >&2; exit 2 ;; esac\npip install -q inference-perf==0.7.1 >&2\ncat > /tmp/config.yml <<CFG\nload:\n  type: poisson\n  base_seed: 12345\n  stages:\n$(for r in 1 2 3 4 5 6 7 8; do echo \"    - { rate: $r, duration: 30 }\"; done)\napi: { type: completion, streaming: true }\nserver: { type: vllm, model_name: $TOKENGRID_MODEL, base_url: \"http://$NAME:8000\", ignore_eos: true }\ntokenizer: { pretrained_model_name_or_path: Qwen/Qwen2.5-0.5B-Instruct }\ndata:\n  type: random\n  input_distribution: { min: 100, max: 300, mean: 200, std_dev: 40, total_count: 500 }\n  output_distribution: { min: 100, max: 100, mean: 100, std_dev: 0, total_count: 500 }\nreport:\n  request_lifecycle: { summary: true, per_stage: true, per_request: false }\nstorage:\n  local_storage: { path: /out }\nCFG\ninference-perf --config_file /tmp/config.yml >&2\n"
+      ],
+      "volumeMounts": [
+       {
+        "name": "out",
+        "mountPath": "/out"
+       }
+      ]
+     }
+    ],
+    "containers": [
+     {
+      "name": "curve",
+      "image": "ghcr.io/dshakes/tokengrid:dev",
+      "args": [
+       "curve",
+       "--model",
+       "$(TOKENGRID_MODEL)",
+       "--gpu-type",
+       "$(TOKENGRID_GPU_TYPE)",
+       "/out"
+      ],
+      "volumeMounts": [
+       {
+        "name": "out",
+        "mountPath": "/out"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ }
+}

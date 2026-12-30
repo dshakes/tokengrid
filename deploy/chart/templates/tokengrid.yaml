@@ -44,14 +44,23 @@ rules:
     resources: [dynamographdeployments]
     verbs: [get, update]
   {{- end }}
+  {{- if .Values.measure.jobConfigMap }}
+  # The measurement Job: create it, watch it, read its log, remove it.
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, get, delete]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  {{- end }}
   {{- if .Values.rbac.autoscalers }}
   # Autoscaler bounds: hpa/<name>/min|max and keda/<name>/min|max targets.
   - apiGroups: [autoscaling]
     resources: [horizontalpodautoscalers]
-    verbs: [get, patch]
+    verbs: [get, list, patch]
   - apiGroups: [keda.sh]
     resources: [scaledobjects]
-    verbs: [get, patch]
+    verbs: [get, list, patch]
   {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -121,16 +130,36 @@ spec:
             {{- range .Values.globalArgs }}
             - {{ . | quote }}
             {{- end }}
+            {{- if .Values.fleet.clusters }}
+            - operate-fleet
+            - {{ required "fleet.clusters needs a goal" .Values.goal | quote }}
+            - --every={{ .Values.interval }}
+            {{- range .Values.fleet.clusters }}
+            - --cluster={{ .name }}=/etc/tokengrid/clusters/{{ .name }},{{ .prometheus }}
+            {{- end }}
+            {{- if .Values.fleet.gateway }}
+            - --gateway={{ .Values.fleet.gateway }}
+            {{- end }}
+            {{- if .Values.fleet.pricesConfigMap }}
+            - --prices=/etc/tokengrid/prices/prices.json
+            {{- end }}
+            - --namespace=$(NAMESPACE)
+            {{- else }}
             {{- if .Values.goal }}
             - operate
             - {{ .Values.goal | quote }}
             - --every={{ .Values.interval }}
+            {{- if .Values.measure.jobConfigMap }}
+            - --measure-job=/etc/tokengrid/measure/job.json
+            - --curves-configmap={{ required "measure.jobConfigMap needs curves.configMap" .Values.curves.configMap }}
+            {{- end }}
             {{- else }}
             - run
             - --interval={{ .Values.interval }}
             {{- end }}
             - --namespace=$(NAMESPACE)
             - --prom={{ .Values.prometheus }}
+            {{- end }}
             {{- if .Values.approve }}
             - --approve
             {{- end }}
@@ -153,6 +182,15 @@ spec:
             {{- if .Values.curves.configMap }}
             - { name: curves, mountPath: /etc/tokengrid/curves, readOnly: true }
             {{- end }}
+            {{- if .Values.fleet.clusters }}
+            - { name: clusters, mountPath: /etc/tokengrid/clusters, readOnly: true }
+            {{- end }}
+            {{- if .Values.fleet.pricesConfigMap }}
+            - { name: prices, mountPath: /etc/tokengrid/prices, readOnly: true }
+            {{- end }}
+            {{- if .Values.measure.jobConfigMap }}
+            - { name: measure, mountPath: /etc/tokengrid/measure, readOnly: true }
+            {{- end }}
       volumes:
         # The journal. Use a PersistentVolumeClaim to keep it across restarts.
         - name: state
@@ -164,4 +202,17 @@ spec:
         {{- if .Values.curves.configMap }}
         - name: curves
           configMap: { name: {{ .Values.curves.configMap }} }
+        {{- end }}
+        {{- if .Values.fleet.clusters }}
+        # One kubeconfig per cluster. Mounted, never read through the API.
+        - name: clusters
+          secret: { secretName: {{ required "fleet.clusters needs fleet.kubeconfigSecret" .Values.fleet.kubeconfigSecret }}, defaultMode: 0440 }
+        {{- end }}
+        {{- if .Values.fleet.pricesConfigMap }}
+        - name: prices
+          configMap: { name: {{ .Values.fleet.pricesConfigMap }} }
+        {{- end }}
+        {{- if .Values.measure.jobConfigMap }}
+        - name: measure
+          configMap: { name: {{ .Values.measure.jobConfigMap }} }
         {{- end }}

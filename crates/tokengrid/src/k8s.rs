@@ -419,6 +419,132 @@ impl Deployments {
         self.restart(name).await
     }
 
+    /// Run the engineer's Job to completion and return its pod's log. The Job gets a
+    /// fresh name and `env` on every container, and is deleted afterwards.
+    ///
+    /// # Errors
+    /// The manifest is not a Job, the API refuses it, or the Job fails or runs out of time.
+    pub async fn run_job(
+        &self,
+        manifest: serde_json::Value,
+        env: &[(&str, &str)],
+        timeout: std::time::Duration,
+    ) -> Result<String> {
+        use k8s_openapi::api::batch::v1::Job;
+        let mut job: Job = serde_json::from_value(manifest).context("not a batch/v1 Job")?;
+        let base = job
+            .metadata
+            .name
+            .take()
+            .unwrap_or_else(|| "tokengrid-measure".into());
+        job.metadata.generate_name = Some(format!("{base}-"));
+        job.metadata.namespace = Some(self.namespace.clone());
+        let pod = job
+            .spec
+            .as_mut()
+            .and_then(|s| s.template.spec.as_mut())
+            .context("the Job has no pod spec")?;
+        for c in pod
+            .containers
+            .iter_mut()
+            .chain(pod.init_containers.iter_mut().flatten())
+        {
+            let vars = c.env.get_or_insert_default();
+            vars.retain(|v| env.iter().all(|(k, _)| v.name != *k));
+            // Values, never text spliced into the manifest.
+            vars.extend(env.iter().map(|(k, v)| k8s_openapi::api::core::v1::EnvVar {
+                name: (*k).to_owned(),
+                value: Some((*v).to_owned()),
+                ..Default::default()
+            }));
+        }
+        let jobs: Api<Job> = Api::namespaced(self.client.clone(), &self.namespace);
+        let name = jobs
+            .create(&PostParams::default(), &job)
+            .await
+            .context("creating the Job")?
+            .metadata
+            .name
+            .context("the Job has no name")?;
+        let pods: Api<Pod> = Api::namespaced(self.client.clone(), &self.namespace);
+        let until = std::time::Instant::now() + timeout;
+        let result = loop {
+            let conditions = jobs
+                .get(&name)
+                .await?
+                .status
+                .and_then(|s| s.conditions)
+                .unwrap_or_default();
+            let is = |t: &str| {
+                conditions
+                    .iter()
+                    .any(|c| c.type_ == t && c.status == "True")
+            };
+            if is("Complete") || is("Failed") {
+                let list = pods
+                    .list(&kube::api::ListParams::default().labels(&format!("job-name={name}")))
+                    .await?;
+                let log = match list.items.last().and_then(|p| p.metadata.name.as_deref()) {
+                    // No log when the pod never reached its main container.
+                    Some(pod) => pods
+                        .logs(pod, &kube::api::LogParams::default())
+                        .await
+                        .unwrap_or_default(),
+                    None => String::new(),
+                };
+                break if is("Complete") {
+                    Ok(log)
+                } else {
+                    Err(anyhow::anyhow!(
+                        "Job {name} failed: {}",
+                        log.lines().last().unwrap_or("no output")
+                    ))
+                };
+            }
+            if std::time::Instant::now() > until {
+                break Err(anyhow::anyhow!("Job {name} did not finish in {timeout:?}"));
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        };
+        // Best effort: a Job left behind is visible and harmless.
+        let _ = jobs
+            .delete(&name, &kube::api::DeleteParams::background())
+            .await;
+        result
+    }
+
+    /// Store one file in a `ConfigMap`, for a pod whose own disk does not outlive it.
+    ///
+    /// # Errors
+    /// The API refuses the patch.
+    pub async fn put_config(&self, name: &str, key: &str, value: &str) -> Result<()> {
+        let maps: Api<ConfigMap> = Api::namespaced(self.client.clone(), &self.namespace);
+        let patch = serde_json::json!({ "data": { key: value } });
+        maps.patch(name, &PatchParams::default(), &Patch::Merge(&patch))
+            .await
+            .with_context(|| format!("saving {key} to ConfigMap {name}"))?;
+        Ok(())
+    }
+
+    /// Whether an HPA or a KEDA `ScaledObject` scales this Deployment. False when
+    /// they cannot be listed (no such API, or no permission).
+    pub async fn autoscaled(&self, name: &str) -> bool {
+        for kind in ["hpa", "keda"] {
+            let Ok((api, _)) = self.bound(kind, "min") else {
+                continue;
+            };
+            if let Ok(list) = api.list(&kube::api::ListParams::default()).await
+                && list
+                    .items
+                    .iter()
+                    .any(|o| o.data["spec"]["scaleTargetRef"]["name"] == name)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// The autoscaler that owns a workload's replicas, and the field for one of its
     /// bounds. Tokengrid moves the bounds; the autoscaler keeps reacting inside them.
     fn bound(&self, kind: &str, bound: &str) -> Result<(Api<DynamicObject>, &'static str)> {
@@ -546,6 +672,16 @@ impl Adapter for Deployments {
             ["dgd", name, service] => self.set_graph(name, service, n).await,
             [kind @ ("hpa" | "keda"), name, bound] => {
                 let (api, field) = self.bound(kind, bound)?;
+                // KEDA accepts a floor above its ceiling and then stops scaling.
+                let other = if bound == "min" { "max" } else { "min" };
+                let (_, other_field) = self.bound(kind, other)?;
+                let o = api.get(name).await.with_context(|| target.to_owned())?;
+                if let Some(v) = as_count(&o.data["spec"][other_field]) {
+                    let (lo, hi) = if bound == "min" { (n, v) } else { (v, n) };
+                    if lo > hi {
+                        bail!("refusing {target}={n}: its {other} is {v}");
+                    }
+                }
                 let patch = serde_json::json!({ "spec": { field: n } });
                 api.patch(name, &PatchParams::default(), &Patch::Merge(&patch))
                     .await

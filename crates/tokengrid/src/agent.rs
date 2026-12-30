@@ -549,6 +549,10 @@ pub struct Gate {
     pub ranges: Vec<(String, i32, i32)>,
     /// Changes allowed in one run.
     pub max_changes: usize,
+    /// The plan is a rollout: a model's steps are accepted only in the plan's order
+    /// (grow, move traffic, shrink), so a stop part-way leaves too much capacity,
+    /// never too little.
+    pub ordered: bool,
 }
 
 /// One line of the run, in order, for the engineer and the record.
@@ -614,11 +618,22 @@ impl<H: Hands> Operator<'_, H> {
                 self.gate.max_changes
             ));
         }
-        if let Some(step) = self
+        if let Some(at) = self
             .planned
             .iter()
-            .find(|s| s.target == c.target && s.to == c.to)
+            .position(|s| s.target == c.target && s.to == c.to)
         {
+            let step = &self.planned[at];
+            let done = |s: &Step| self.changes.iter().any(|d| d.step == *s);
+            if let Some(first) = self.planned[..at]
+                .iter()
+                .find(|s| self.gate.ordered && s.model == step.model && !done(s))
+            {
+                return Err(format!(
+                    "apply {} to {} first: the plan's steps for {} go in order",
+                    first.target, first.to, step.model
+                ));
+            }
             return Ok(step.clone());
         }
         let Some((_, lo, hi)) = self.gate.ranges.iter().find(|(t, _, _)| *t == c.target) else {
@@ -1179,10 +1194,25 @@ mod tests {
         value: i32,
         fail: bool,
         broken: bool,
+        rollout: bool,
         applied: Vec<Step>,
     }
     impl Hands for Fake {
         async fn plan(&mut self, _: &Advice) -> Result<Vec<Step>> {
+            if self.rollout {
+                // One model moving west: grow, move the traffic, shrink behind.
+                let step = |target: &str, from, to| Step {
+                    target: target.into(),
+                    model: "xc".into(),
+                    from,
+                    to,
+                };
+                return Ok(vec![
+                    step("west:xc", 0, 1),
+                    step("east:gateway/xgw/west", 0, 100),
+                    step("east:xc", 2, 1),
+                ]);
+            }
             Ok(vec![Step {
                 target: "hot".into(),
                 model: "hot".into(),
@@ -1238,6 +1268,15 @@ mod tests {
     }
 
     async fn operated_with(calls: &[&str], fail: bool, broken: bool) -> (Operation, Vec<Step>) {
+        operated_as(calls, fail, broken, false).await
+    }
+
+    async fn operated_as(
+        calls: &[&str],
+        fail: bool,
+        broken: bool,
+        rollout: bool,
+    ) -> (Operation, Vec<Step>) {
         let api = MockHttpClient::new();
         for (i, c) in calls.iter().enumerate() {
             api.push_json(
@@ -1264,12 +1303,14 @@ mod tests {
         };
         let gate = Gate {
             ranges: vec![("epp/x/w".into(), 1, 5)],
-            max_changes: 2,
+            max_changes: if rollout { 3 } else { 2 },
+            ordered: rollout,
         };
         let mut hands = Fake {
             value: 3,
             fail,
             broken,
+            rollout,
             applied: Vec::new(),
         };
         let limits = Limits {
@@ -1299,6 +1340,31 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_rollout_is_accepted_only_in_the_plans_order() {
+        let (op, applied) = operated_as(
+            &[
+                r#"plan_changes {"headroom":0.2}"#,
+                // Shrinking or moving traffic before the new replicas exist: refused.
+                r#"apply_change {"target":"east:xc","to":1,"reason":"x"}"#,
+                r#"apply_change {"target":"east:gateway/xgw/west","to":100,"reason":"x"}"#,
+                r#"apply_change {"target":"west:xc","to":1,"reason":"grow"}"#,
+                r#"apply_change {"target":"east:xc","to":1,"reason":"x"}"#,
+                r#"apply_change {"target":"east:gateway/xgw/west","to":100,"reason":"move"}"#,
+                r#"apply_change {"target":"east:xc","to":1,"reason":"shrink"}"#,
+                FINISH,
+            ],
+            false,
+            false,
+            true,
+        )
+        .await;
+        let ok: Vec<bool> = outputs(&op).iter().map(|(ok, _)| *ok).collect();
+        assert_eq!(ok, [true, false, false, true, false, true, true, true]);
+        let done: Vec<&str> = applied.iter().map(|s| s.target.as_str()).collect();
+        assert_eq!(done, ["west:xc", "east:gateway/xgw/west", "east:xc"]);
     }
 
     #[tokio::test]

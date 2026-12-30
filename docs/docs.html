@@ -130,6 +130,8 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
   <div class="codebox"><pre>tokengrid --curves curves/ operate "Size every model you can and free what is spare." \
   --measure-cmd lab/measure.sh --every 900 --namespace lab --prom $PROM --approve</pre></div>
   <p>The program is yours and is run as <code>PROGRAM &lt;model&gt; &lt;gpu_type&gt;</code> with no shell. Both names must already appear in the metrics, and the output must be a curve for that pair. <a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0003-the-agent-may-run-a-measurement.md">Why, and the limits</a>. If the evidence looks wrong, the agent can also read the same checks as <code>doctor</code>.</p>
+  <p>An agent running in the cluster has no program to run, so give it a Job instead: <code>--measure-job job.json</code> runs your <code>batch/v1</code> Job in the namespace, passes the pair as <code>TOKENGRID_MODEL</code> and <code>TOKENGRID_GPU_TYPE</code>, reads the curve from the pod's log and deletes the Job. <code>--curves-configmap</code> saves the curve where the next run mounts it. The chart wires both when <code>measure.jobConfigMap</code> is set. <a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0006-the-agent-may-run-a-measurement-job.md">ADR 0006</a>; a working Job is in <code>lab/measure-job.json</code>.</p>
+  <p id="measure-job-fact" class="callout"></p>
   <p>The agent holds no cluster credentials and cannot name an arbitrary resource. Why it may write at all: <a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0002-the-agent-acts-through-a-gate.md">ADR 0002</a>.</p>
   <h3 id="investigate">When something was rolled back</h3>
   <p><code>investigate</code> runs the same agent with a gate that allows no change. It reads the journal, the pods of each workload involved (phase, why a container waits, the scheduler's message for a pod it cannot place), latency and the fleet report, then reports the cause with its evidence and one proposed next step.</p>
@@ -239,8 +241,9 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
   --namespace models --prom $PROM --approve</pre></div>
   <ul>
     <li>One such change per target per cycle. The next full cycle is what scales back down.</li>
+    <li>At most <code>--react-max</code> (default 2) replicas above the count it first found, and never a Deployment that an HPA or KEDA scales: steer those with <code>hpa/</code> and <code>keda/</code> targets.</li>
     <li>Requests that arrive while a model wakes still fail or wait at your gateway. Tokengrid holds no requests.</li>
-    <li>If KEDA, llm-d's autoscaler or the Dynamo Planner already reacts for a model, leave this off for it and set their bounds instead.</li>
+    <li>A Deployment that an HPA or KEDA scales is skipped; set their bounds instead. Where the Dynamo Planner scales a graph, do not give Tokengrid that graph's replicas: the Planner's latency targets are fixed when the graph is profiled (Dynamo does not allow changing them on a running deployment), so there is no bound for Tokengrid to move.</li>
   </ul>
   <p id="react-fact" class="callout"></p>
   <p id="soak-fact" class="callout"></p>
@@ -259,8 +262,11 @@ KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAS
   <div class="codebox"><pre>tokengrid --curves curves/ operate-fleet "Serve chat where a token is cheapest" \
   --cluster east=east.kubeconfig,$P_EAST --cluster west=west.kubeconfig,$P_WEST \
   --gateway east:gw=chat --prices prices.json --namespace models --approve</pre></div>
+  <p>The gate holds the order: for one model, a shrink or a weight change is refused until the step before it has been applied. To keep it running, add <code>--every 900</code>, or install the chart as a hub with <code>fleet.clusters</code>: one pod with one mounted kubeconfig per cluster.</p>
   <p>Placement is greedy and plans no cover for losing a cluster. The process can reach every cluster you name, so give it a namespaced Role in each: <a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0004-one-agent-run-may-write-to-several-clusters.md">ADR 0004</a>.</p>
   <p id="fleet-fact" class="callout"></p>
+  <p id="fleet-halt-fact" class="callout"></p>
+  <p id="hub-fact" class="callout"></p>
   <p id="xc-fact" class="callout"></p>
 </section>
 
@@ -280,11 +286,13 @@ helm -n &lt;your models&gt; install tokengrid deploy/chart \
     <tr><td><code>prometheus</code></td><td>http://prometheus:9090</td><td>Where the metrics are.</td></tr>
     <tr><td><code>globalArgs</code>, <code>args</code></td><td>empty</td><td>Extra options before and after the command.</td></tr>
     <tr><td><code>rbac.configmaps</code>, <code>rbac.dynamo</code>, <code>rbac.kueue</code></td><td>true, true, false</td><td>Access for the llm-d, Dynamo and Kueue adapters. Turn off what you do not use.</td></tr>
+    <tr><td><code>fleet.clusters</code>, <code>fleet.kubeconfigSecret</code>, <code>fleet.gateway</code>, <code>fleet.pricesConfigMap</code></td><td>empty</td><td>Run the fleet agent as a hub instead: a list of <code>{name, prometheus}</code>, and a Secret with one kubeconfig per cluster, keyed by name. Needs <code>goal</code>.</td></tr>
+    <tr><td><code>measure.jobConfigMap</code></td><td>empty</td><td>Let the agent run your measurement Job (key <code>job.json</code>). Adds permission to create and delete Jobs and read pod logs.</td></tr>
     <tr><td><code>curves.configMap</code></td><td>empty</td><td>ConfigMap of capacity curves (<code>kubectl create configmap tokengrid-curves --from-file=curves/</code>). Without curves the controller proposes nothing.</td></tr>
     <tr><td><code>journal.persistentVolumeClaim</code></td><td>empty</td><td>Keep the journal across restarts.</td></tr>
   </table></div>
   <h3>What it is allowed to do</h3>
-  <p>In its namespace: read and list pods, read replica sets, patch Deployments and their scale, update ConfigMaps and DynamoGraphDeployments. With <code>rbac.kueue</code>: update ClusterQueues. With <code>rbac.autoscalers</code>: patch HPAs and KEDA ScaledObjects. It cannot delete anything, create pods or read Secrets. Kubernetes cannot narrow <code>update</code> to single objects, so the ConfigMap rule covers every ConfigMap in the namespace.</p>
+  <p>In its namespace: read and list pods, read replica sets, patch Deployments and their scale, update ConfigMaps and DynamoGraphDeployments. With <code>rbac.kueue</code>: update ClusterQueues. With <code>rbac.autoscalers</code>: patch HPAs and KEDA ScaledObjects. With <code>measure.jobConfigMap</code>: create, read and delete Jobs and read pod logs. Otherwise it cannot delete anything or create pods, and it never reads Secrets through the API. Kubernetes cannot narrow <code>update</code> to single objects, so the ConfigMap rule covers every ConfigMap in the namespace.</p>
 </section>
 
 <section id="records" data-group="Guides">
@@ -307,6 +315,9 @@ helm -n &lt;your models&gt; install tokengrid deploy/chart \
     <tr><td><code>lab/sweep.sh &lt;service&gt;</code></td><td>Stepped load test with inference-perf; feeds <code>curve</code>.</td><td>No</td></tr>
     <tr><td><code>lab/xc.sh</code></td><td>A second cluster with a different GPU type and the real Dynamo operator; measures, places, and moves a model across the two.</td><td>No</td></tr>
     <tr><td><code>lab/soak.sh</code></td><td>The controller with approval on a model used one minute in forty: it must sleep, be awake for the next burst, and lose no request.</td><td>No</td></tr>
+    <tr><td><code>lab/fleet-halt.sh</code></td><td>The fleet halt: the fleet agent's first change cannot succeed (the destination cluster is cordoned), it is rolled back, and nothing else changes in either cluster.</td><td>No (Claude API)</td></tr>
+    <tr><td><code>lab/hub.sh</code></td><td>The fleet agent installed from the chart as an in-cluster hub, with a least-privilege kubeconfig per cluster.</td><td>No (Claude API)</td></tr>
+    <tr><td><code>lab/measure-job.json</code></td><td>The measurement Job the in-cluster agent runs: a stepped load test, then <code>tokengrid curve</code>.</td><td>No</td></tr>
     <tr><td><code>lab/react.sh</code></td><td>The fast path: a sleeping provider stays asleep while the gateway is quiet and is woken when requests arrive; a flooded model gets a second replica without waiting for the cycle.</td><td>No</td></tr>
     <tr><td><code>lab/aws/</code></td><td>The real-GPU run: an EKS cluster with an A10G and a T4, real vLLM, the real DCGM exporter, an in-cluster load test, and the two measured curves. About $1.80 an hour.</td><td>No (costs money)</td></tr>
     <tr><td><code>lab/rollback.sh</code></td><td>Overloads a model, tells the agent to shrink it anyway, and requires the rollback, no further change, and a dry run on the next cycle.</td><td>No (calls the Claude API)</td></tr>
@@ -353,7 +364,7 @@ document.getElementById("filter").oninput = (e) => {
   secs.forEach((s, i) => { const hit = !q || s.textContent.toLowerCase().includes(q); s.classList.toggle("hide", !hit); links[i].classList.toggle("hide", !hit); });
 };
 const F = (window.TG || {}).facts || {};
-[["soak-fact", F.soakDoc], ["xc-fact", F.xcDoc], ["fleet-fact", F.fleetDoc], ["react-fact", F.reactDoc], ["investigate-fact", F.investigate], ["aws-fact", F.awsDoc]].forEach(([id, text]) => { const el = document.getElementById(id); if (text) el.innerHTML = "<b>In the lab.</b> " + text.replace(/`([^`]+)`/g, "<code>$1</code>"); else el.remove(); });
+[["soak-fact", F.soakDoc], ["xc-fact", F.xcDoc], ["fleet-fact", F.fleetDoc], ["react-fact", F.reactDoc], ["investigate-fact", F.investigate], ["aws-fact", F.awsDoc], ["fleet-halt-fact", F.fleetHalt], ["hub-fact", F.hub], ["measure-job-fact", F.measureJob]].forEach(([id, text]) => { const el = document.getElementById(id); if (text) el.innerHTML = "<b>In the lab.</b> " + text.replace(/`([^`]+)`/g, "<code>$1</code>"); else el.remove(); });
 window.addCopy(document);
 </script>
 </body>

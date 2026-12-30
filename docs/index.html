@@ -239,7 +239,7 @@ tokengrid prom --url $PROM --hours 24</pre></div>
 <section id="features"><div class="wrap">
   <div class="head">
     <p class="eyebrow">What it does</p>
-    <h2>Pick one. Every number is from a lab run.</h2>
+    <h2>Pick one. Every number is from a recorded run.</h2>
   </div>
   <div class="wire xp">
     <div class="tabs" id="xp-tabs" role="tablist"></div>
@@ -481,6 +481,9 @@ const pct = (x) => Math.round(100 * x) + "%";
     };
     if (J.length) draw(J.length - 1);
   };
+  const flow = (steps) => (el) => {
+    el.innerHTML = `<div class="flow">${steps.map((t, i) => `${i ? "<i>→</i>" : ""}<span${t[1] ? ` class="${t[1]}"` : ""}>${t[0]}</span>`).join("")}</div>`;
+  };
   const items = [
     ["Measure", "capacity curves", "A stepped load test finds the most tokens per second that still meets your first-token target.", "tokengrid curve --model lab/hot --gpu-type NVIDIA-A100 sweep/hot > curves/hot.json",
       a && ba(a.changes.filter((c) => c.capacity_tokens_per_sec).map((c) => [`${short(c.model)} · ${gpu(c.gpu_type)}`, 0, Math.round(c.capacity_tokens_per_sec)]), "tok/s"), F.measure || "Tokens per second per replica, measured in the lab."],
@@ -494,6 +497,16 @@ const pct = (x) => Math.round(100 * x) + "%";
       V.xc && ba(V.xc, "req/min"), F.xc],
     ["Routing", "gateway weights", "Cheapest route first, each up to its limit. A route that fails too often gets nothing.", "tokengrid route routes.json --prom $PROM --approve",
       V.route && ba(V.route, "req/min"), TG.route ? `Weights ${TG.route.shares.map((s) => `${s.name} **${s.weight}**`).join(", ")}` : ""],
+    ["Fleet agent", "one run, two clusters", "One goal, several clusters. Steps come in rollout order and the gate refuses them out of order. A rollback anywhere stops changes everywhere.", "tokengrid --curves curves/ operate-fleet \"Serve chat where a token is cheapest\" --cluster east=east.kubeconfig,$E --cluster west=west.kubeconfig,$W --gateway east:gw=chat --prices prices.json --approve",
+      V.fleet && ba(V.fleet, ""), F.fleetDoc],
+    ["Fast path", "bursts and wakes", "Between cycles, a check every few seconds that only adds: a replica where requests queue, a wake when requests arrive for a sleeping model.", "tokengrid --curves curves/ run --react 15 --wake-on 'chat=<PromQL>' --namespace models --prom $PROM --approve",
+      V.react && ba(V.react, "s"), F.reactDoc],
+    ["Autoscalers", "HPA and KEDA bounds", "Where an autoscaler already owns the replicas, Tokengrid moves its floor and ceiling and leaves the reacting to it.", "tokengrid set hpa/tail-a/min=2 --namespace lab --prom $PROM --approve",
+      V.bounds && ba(V.bounds, ""), F.bounds],
+    ["Investigate", "why it rolled back", "A read-only agent explains a rollback from the journal, the metrics and the pods. It cannot change anything.", "tokengrid --journal journal.jsonl investigate \"Why was the last change rolled back?\" --namespace lab --prom $PROM",
+      flow([["journal: rolled back", "bad"], ["pods: Insufficient nvidia.com/gpu"], ["likely cause"], ["what it could not confirm"], ["one next step"], ["no change made", "ok"]]), F.investigate],
+    ["Real GPUs", "A10G and T4 on AWS", "The same commands on real hardware: real vLLM, the real NVIDIA exporter, a load test from inside the cluster.", "tokengrid curve --model lab/chat --gpu-type \"NVIDIA A10G\" sweep/a10g > curves/a10g.json",
+      V.aws && ba(V.aws, "tok/s"), F.aws],
     ["Dynamo", "service replicas", "Scales one service of a graph. NVIDIA's operator does the rest.", "tokengrid set dgd/mocker/decode=2 --namespace lab --prom $PROM --approve", ba([["decode workers", 1, 2]], ""), F.dynamoShort],
     ["Journal", "hash chain", "Every proposal and result is appended. Each entry hashes the one before.", "tokengrid journal journal.jsonl", J.length && chain, J.length ? `**${J.length}** entries from the two-cluster run, chain intact` : ""],
   ].filter((i) => i[4]);
@@ -506,7 +519,7 @@ const pct = (x) => Math.round(100 * x) + "%";
     viz(stage.querySelector(".viz")); window.addCopy(stage);
   };
   tabs.onclick = (e) => { const b = e.target.closest("button"); if (b) pick(+b.dataset.i); };
-  pick(+((location.hash.match(/^#x(\d)$/) || [])[1] || 0));
+  pick(+((location.hash.match(/^#x(\d+)$/) || [])[1] || 0));
 })();
 
 /* ---------- Start ---------- */
