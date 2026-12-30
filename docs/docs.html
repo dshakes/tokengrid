@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tokengrid docs</title>
+<meta name="description" content="Install Tokengrid, run the lab, give the operator agent a goal, and run it in your cluster. Commands, options, targets, the gate, and what each lab script proves.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="site.css">
+<style>
+.docs { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 48px; padding-top: 36px; padding-bottom: 80px; }
+.toc { position: sticky; top: 88px; align-self: start; max-height: calc(100vh - 110px); overflow-y: auto; display: grid; gap: 14px; font-size: .92rem; }
+.toc input { width: 100%; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--ink); font: inherit; }
+.toc nav { display: grid; gap: 2px; }
+.toc b { font: 600 .7rem/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--mute); margin: 12px 0 6px; }
+.toc a { text-decoration: none; color: var(--mute); padding: 5px 10px; border-radius: 8px; border-left: 2px solid transparent; }
+.toc a:hover { color: var(--ink); }
+.toc a.on { color: var(--ink); background: var(--card); border-left-color: var(--coral); }
+article { min-width: 0; display: grid; gap: 56px; }
+article section { padding: 0; display: grid; gap: 16px; }
+article h1 { font-size: clamp(2.4rem, 5vw, 3.6rem); }
+article h2 { font-size: clamp(1.6rem, 3vw, 2.1rem); padding-top: 8px; border-top: 1px solid var(--line); padding-top: 28px; }
+article h3 { margin-top: 8px; }
+article p, article li { max-width: 72ch; }
+article ul, article ol { margin: 0; padding-left: 22px; display: grid; gap: 6px; }
+.callout { border-left: 4px solid var(--blue); background: var(--card); border-radius: 0 12px 12px 0; padding: 14px 18px; font-size: .95rem; max-width: 76ch; }
+.callout.warn { border-left-color: var(--coral); }
+td code, th code { white-space: nowrap; }
+td:first-child { font-weight: 500; }
+.hide { display: none !important; }
+@media (max-width: 900px) { .docs { grid-template-columns: 1fr; gap: 20px; } .toc { position: static; max-height: none; } .toc nav { grid-template-columns: repeat(2, 1fr); } .toc b { grid-column: 1 / -1; } }
+</style>
+</head>
+<body>
+<header class="nav"><div class="wrap">
+  <a class="brand" href="./"><i aria-hidden="true"><b></b><b></b><b class="s"></b><b></b><b class="s"></b><b class="b"></b><b class="s"></b><b class="s"></b><b class="c"></b></i>tokengrid</a>
+  <nav><a class="opt" href="./#how">How it works</a><a class="opt" href="./#features">Features</a><a class="opt" href="./#real">What is real</a><a href="architecture.html">Architecture</a><a href="docs.html" aria-current="page">Docs</a><a href="https://github.com/dshakes/tokengrid">GitHub</a></nav>
+  <button class="icon-btn" id="theme" aria-label="Switch between light and dark">◐</button>
+</div></header>
+
+<div class="wrap docs">
+<aside class="toc">
+  <input id="filter" type="search" placeholder="Filter the docs" aria-label="Filter the docs">
+  <nav id="toc"></nav>
+</aside>
+
+<article id="doc">
+<section id="overview" data-group="Start here">
+  <p class="eyebrow">Docs</p>
+  <h1>Tokengrid docs</h1>
+  <p class="lede">Tokengrid is a decision plane for LLM inference. It reads your fleet's metrics, works out what should run where, and changes the systems you already run: model server replicas, Kueue quotas, llm-d router weights, Dynamo services and gateway routes.</p>
+  <div class="callout">Three things hold everywhere. Requests never pass through Tokengrid. Nothing changes without <code>--approve</code>. Every change is verified against your latency target and rolled back on a miss.</div>
+  <div class="callout warn">Pre-alpha. Everything here ran in a lab with simulated GPUs. Nothing has run on real GPUs yet. <a href="./#real">What is real today</a>.</div>
+</section>
+
+<section id="install" data-group="Start here">
+  <h2>Install</h2>
+  <p>Tokengrid is one Rust binary. It talks to Prometheus over HTTP and to Kubernetes through your current kubeconfig context, or in-cluster credentials.</p>
+  <div class="codebox"><pre>cargo install --git https://github.com/dshakes/tokengrid tokengrid
+tokengrid --version</pre></div>
+  <h3>What it needs from your cluster</h3>
+  <div class="tablewrap"><table>
+    <tr><th>Need</th><th>Why</th><th>Check</th></tr>
+    <tr><td>Prometheus</td><td>Every reading comes from it</td><td rowspan="4"><code>tokengrid doctor --url $PROM --namespace &lt;ns&gt;</code> prints one line per need and says what to fix</td></tr>
+    <tr><td>NVIDIA DCGM exporter metrics</td><td>Which GPU is which type, and which pod holds it</td></tr>
+    <tr><td>vLLM metrics on the model servers</td><td>Tokens served and first-token latency</td></tr>
+    <tr><td>A first-token histogram bucket at your target</td><td>The latency check counts requests inside that bucket</td></tr>
+    <tr><td>Claude API credentials</td><td>Only for <code>operate</code>, <code>ask</code> and <code>--agent</code></td><td><code>ant auth login</code>, or set <code>ANTHROPIC_API_KEY</code>. <a href="https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart">ant CLI</a></td></tr>
+  </table></div>
+  <p>Label names differ between installs. The joins Tokengrid uses are in <a href="https://github.com/dshakes/tokengrid/blob/main/crates/tokengrid/src/prom.rs"><code>prom.rs</code></a>. Set <code>PROM_TOKEN</code> for bearer auth.</p>
+</section>
+
+<section id="quickstart" data-group="Start here">
+  <h2>Quick start: the lab on your laptop</h2>
+  <p>The lab is a local kind cluster with eight simulated GPUs (four A100, four L40S), the llm-d router, llm-d's GPU-free vLLM simulator, Kueue, a LiteLLM gateway and Prometheus. It needs Docker, kind, kubectl, helm, a Rust toolchain and <code>uv</code>.</p>
+  <ol>
+    <li><b>Bring it up.</b> About five minutes the first time.
+      <div class="codebox"><pre>git clone https://github.com/dshakes/tokengrid && cd tokengrid
+lab/up.sh
+kubectl -n lab port-forward deploy/prometheus 19090:9090 &
+alias tg="cargo run --release --"; P=http://127.0.0.1:19090</pre></div></li>
+    <li><b>Let it tell you what to run.</b> <code>start</code> checks what it needs, lists what is running and prints your next commands with your values filled in.
+      <div class="codebox"><pre>tg start --url $P --namespace lab</pre></div></li>
+    <li><b>See where the GPU-hours go.</b>
+      <div class="codebox"><pre>tg prom --url $P --hours 1</pre></div></li>
+    <li><b>Give the agent a goal.</b> Without <code>--approve</code> it plans and reports, and changes nothing.
+      <div class="codebox"><pre>ant auth login   # or set ANTHROPIC_API_KEY
+tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom $P</pre></div></li>
+  </ol>
+  <p>The lab's own kubeconfig is <code>lab/.kubeconfig</code>; your other contexts are not touched. <code>lab/up.sh down</code> deletes the cluster.</p>
+</section>
+
+<section id="concepts" data-group="Understand">
+  <h2>Concepts</h2>
+  <div class="tablewrap"><table>
+    <tr><th>Term</th><th>Meaning</th></tr>
+    <tr><td>Sample</td><td>One GPU in one five-minute step: its type, the pod and model on it, tokens served, and whether first-token latency met the target.</td></tr>
+    <tr><td>Report</td><td>Every reserved GPU-hour sorted into working, light load, spare replica, cold model or unallocated.</td></tr>
+    <tr><td>Capacity curve</td><td>For one model on one GPU type: the most tokens per second a replica serves while still meeting the first-token target. Measured with a stepped load test.</td></tr>
+    <tr><td>Advice</td><td>A JSON plan: for each model and GPU type, the replicas it has and the replicas demand needs, with headroom.</td></tr>
+    <tr><td>Replay</td><td>The advice run against the traffic you actually had. A plan that serves demand worse than today is a regression.</td></tr>
+    <tr><td>Forecast</td><td>Demand expected over the next minutes, taken from the same point of earlier periods. Used to sleep idle models and wake them ahead of demand.</td></tr>
+    <tr><td>Target</td><td>One thing Tokengrid can change, named as text: <code>hot</code>, <code>clusterqueue/batch/a100</code>, <code>epp/hot-epp/prefix-cache-scorer</code>.</td></tr>
+    <tr><td>Verify</td><td>After a change, wait <code>--settle</code> seconds, then require <code>--min-share</code> of requests inside <code>--ttft</code>. Otherwise put the old value back.</td></tr>
+    <tr><td>Gate</td><td>The code between the agent and the cluster. It decides whether a change the agent asks for is allowed.</td></tr>
+    <tr><td>Journal</td><td>An append-only file of what was proposed and done. Each entry carries the hash of the one before.</td></tr>
+  </table></div>
+</section>
+
+<section id="agent" data-group="Understand">
+  <h2>The operator agent</h2>
+  <p><code>operate</code> takes a goal in plain words. The agent reads the fleet report, its own earlier runs from the journal and live latency. It asks the planner for changes, makes one, reads the result, and decides the next. It finishes with a report: what it did, whether the goal was met, what to measure next, and the risks.</p>
+  <div class="codebox"><pre>tokengrid --curves curves/ --forecast-mins 30 --journal journal.jsonl \
+  operate "Free as many GPUs for batch work as is safe. Keep two replicas of anything that has more than one." \
+  --namespace models --prom $PROM --batch-quota batch/a100=NVIDIA-A100-SXM4-40GB --approve</pre></div>
+  <h3 id="gate">The gate</h3>
+  <p>The agent has one tool that writes, and code decides whether each call goes through.</p>
+  <div class="tablewrap"><table>
+    <tr><th>Rule</th><th>Detail</th></tr>
+    <tr><td>Where a change may come from</td><td>A step from the planner's latest plan, which is refused when replay shows it serving demand worse than today. Or a value inside a range you passed: <code>--allow hot=1..3</code>.</td></tr>
+    <tr><td>How many</td><td><code>--max-changes</code> per run, default 4.</td></tr>
+    <tr><td>What happens to it</td><td>Checked for staleness, applied, verified against the latency target, rolled back on a miss. A scale-up is also rolled back if its new replicas never become ready.</td></tr>
+    <tr><td>After a rollback or a failed change</td><td>No more changes in that run. With <code>--every</code>, later cycles are dry runs until you restart it.</td></tr>
+    <tr><td>Without <code>--approve</code></td><td>Every change is a dry run, and the agent is told so.</td></tr>
+  </table></div>
+  <h3 id="measure">Letting it measure</h3>
+  <p>A model with no capacity curve cannot be sized. Pass <code>--measure-cmd</code> and the agent may run your load test on one such model per run. The curve is saved to <code>--curves</code> and used from the next run, so pair it with <code>--every</code>.</p>
+  <div class="codebox"><pre>tokengrid --curves curves/ operate "Size every model you can and free what is spare." \
+  --measure-cmd lab/measure.sh --every 900 --namespace lab --prom $PROM --approve</pre></div>
+  <p>The program is yours and is run as <code>PROGRAM &lt;model&gt; &lt;gpu_type&gt;</code> with no shell. Both names must already appear in the metrics, and the output must be a curve for that pair. <a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0003-the-agent-may-run-a-measurement.md">Why, and the limits</a>. If the evidence looks wrong, the agent can also read the same checks as <code>doctor</code>.</p>
+  <p>The agent holds no cluster credentials and cannot name an arbitrary resource. Why it may write at all: <a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0002-the-agent-acts-through-a-gate.md">ADR 0002</a>.</p>
+  <h3>Limits and cost</h3>
+  <p>The agent calls <code>claude-opus-5-6</code>. <code>--agent-max-tokens</code> (default 150,000) and <code>--turns</code> (default 24) are hard ceilings for one run. The recorded lab run used 8 turns and 38,797 tokens.</p>
+  <h3>Other ways to use the model</h3>
+  <ul>
+    <li><code>tokengrid ask "Which model wastes the most GPU time?" --url $PROM</code> answers from the same read-only evidence.</li>
+    <li><code>run --agent</code> lets the model choose only the headroom; the controller does the rest. Use it if you want less than <code>operate</code>.</li>
+  </ul>
+</section>
+
+<section id="commands" data-group="Reference">
+  <h2>Commands</h2>
+  <div class="tablewrap"><table>
+    <tr><th>You want to</th><th>Command</th><th>Writes?</th></tr>
+    <tr><td>Check what Tokengrid needs</td><td><code>doctor --url $P --namespace &lt;ns&gt;</code></td><td>No</td></tr>
+    <tr><td>A guided first run</td><td><code>start --url $P --namespace &lt;ns&gt;</code></td><td>No</td></tr>
+    <tr><td>See where GPU-hours go</td><td><code>prom --url $P --hours 24</code></td><td>No</td></tr>
+    <tr><td>Fit a capacity curve</td><td><code>curve &lt;report dir&gt; --model &lt;m&gt; --gpu-type &lt;t&gt;</code></td><td>No</td></tr>
+    <tr><td>Get a plan</td><td><code>--advise curves/ prom --url $P</code></td><td>No</td></tr>
+    <tr><td>Check a plan against history</td><td><code>--replay advice.json prom --url $P</code>, or add <code>--backtest</code> to a forecast plan</td><td>No</td></tr>
+    <tr><td>Apply a plan</td><td><code>apply advice.json --namespace &lt;ns&gt; --prom $P --approve</code></td><td>With <code>--approve</code></td></tr>
+    <tr><td>Set one target</td><td><code>set &lt;target&gt;=&lt;value&gt; --namespace &lt;ns&gt; --prom $P --approve</code></td><td>With <code>--approve</code></td></tr>
+    <tr><td>Try values and keep the best</td><td><code>tune &lt;target&gt; --values 2,6 --namespace &lt;ns&gt; --prom $P --approve</code></td><td>With <code>--approve</code></td></tr>
+    <tr><td>Run the loop without an agent</td><td><code>run --namespace &lt;ns&gt; --prom $P --approve</code></td><td>With <code>--approve</code></td></tr>
+    <tr><td>Give the agent a goal</td><td><code>operate "&lt;goal&gt;" --namespace &lt;ns&gt; --prom $P --approve</code></td><td>With <code>--approve</code></td></tr>
+    <tr><td>Keep the agent operating</td><td>add <code>--every 600</code></td><td>With <code>--approve</code></td></tr>
+    <tr><td>Ask a question</td><td><code>ask "&lt;question&gt;" --url $P</code></td><td>No</td></tr>
+    <tr><td>Split traffic across providers</td><td><code>route routes.json --demand-tpm 2400 --gateway &lt;name&gt; --namespace &lt;ns&gt; --prom $P --approve</code></td><td>With <code>--approve</code></td></tr>
+    <tr><td>Place models across clusters</td><td><code>place --url east=$P1 --url west=$P2 --prices prices.json --out plans/</code></td><td>No</td></tr>
+    <tr><td>Decide what to reserve</td><td><code>--buy prices.json --curves curves/ prom --url $P --hours 24</code></td><td>No</td></tr>
+    <tr><td>Verify the journal</td><td><code>journal journal.jsonl</code></td><td>No</td></tr>
+    <tr><td>Serve other agents</td><td><code>mcp --url $P</code></td><td>No</td></tr>
+  </table></div>
+  <h3>Options that go before the command</h3>
+  <div class="tablewrap"><table>
+    <tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
+    <tr><td><code>--curves &lt;dir&gt;</code></td><td>none</td><td>Capacity curves written by <code>curve</code>. A model with no curve is left as it is.</td></tr>
+    <tr><td><code>--headroom</code></td><td>0.2</td><td>Spare capacity kept above expected demand.</td></tr>
+    <tr><td><code>--forecast-mins</code></td><td>off</td><td>Size on demand expected over the next minutes instead of the window's peak. Set it longer than a model takes to start.</td></tr>
+    <tr><td><code>--season-mins</code></td><td>a day</td><td>The period demand repeats on.</td></tr>
+    <tr><td><code>--journal &lt;file&gt;</code></td><td>none</td><td>Append what was proposed and done.</td></tr>
+    <tr><td><code>--exclude-window START:END</code></td><td>none</td><td>Ignore samples in a window, such as a load test. Repeatable.</td></tr>
+    <tr><td><code>--agent-max-tokens</code></td><td>150000</td><td>Ceiling on tokens for one agent run.</td></tr>
+    <tr><td><code>--json</code></td><td>off</td><td>Print the report as JSON.</td></tr>
+  </table></div>
+  <h3>Options on commands that can write</h3>
+  <div class="tablewrap"><table>
+    <tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
+    <tr><td><code>--namespace</code></td><td>required</td><td>The only namespace the run may touch.</td></tr>
+    <tr><td><code>--prom</code></td><td>required</td><td>The Prometheus used to verify after each change.</td></tr>
+    <tr><td><code>--ttft</code></td><td>1.0</td><td>First-token target in seconds. Must be a bucket bound of the vLLM histogram.</td></tr>
+    <tr><td><code>--min-share</code></td><td>0.95</td><td>Share of requests that must meet the target after a change.</td></tr>
+    <tr><td><code>--settle</code></td><td>120</td><td>Seconds to wait after a change before verifying.</td></tr>
+    <tr><td><code>--batch-quota queue/flavor=GPU_TYPE</code></td><td>none</td><td>Hand freed GPUs of that type to a Kueue ClusterQueue flavor, and take them back first when serving grows.</td></tr>
+    <tr><td><code>--approve</code></td><td>off</td><td>Make the changes.</td></tr>
+  </table></div>
+  <h3>Exit codes</h3>
+  <div class="tablewrap"><table>
+    <tr><th>Code</th><th>Meaning</th></tr>
+    <tr><td>0</td><td>Done.</td></tr>
+    <tr><td>1</td><td>A check failed (<code>doctor</code>, <code>start</code>), or an error.</td></tr>
+    <tr><td>2</td><td>A change was rolled back or failed.</td></tr>
+    <tr><td>3</td><td>The agent stopped without a report.</td></tr>
+    <tr><td>4</td><td>Replay or backtest found a regression.</td></tr>
+  </table></div>
+</section>
+
+<section id="targets" data-group="Reference">
+  <h2>Targets and integrations</h2>
+  <p>A target is what a change names. Every target goes through the same path: read the live value, refuse if it is not what the plan expected, write, wait, verify, roll back on a miss.</p>
+  <div class="tablewrap"><table>
+    <tr><th>System</th><th>Target</th><th>What changes</th><th>Side effect</th></tr>
+    <tr><td>Model servers</td><td><code>&lt;deployment&gt;</code></td><td>Replicas of a Deployment. Zero is sleep.</td><td>None</td></tr>
+    <tr><td>Kueue</td><td><code>clusterqueue/&lt;queue&gt;/&lt;flavor&gt;</code></td><td>GPUs in the ClusterQueue's quota for that flavor</td><td>Lowering a quota does not evict jobs already admitted</td></tr>
+    <tr><td>llm-d router</td><td><code>epp/&lt;name&gt;/&lt;plugin&gt;</code></td><td>One scorer's weight in the endpoint picker's configuration</td><td>Restarts the picker</td></tr>
+    <tr><td>NVIDIA Dynamo</td><td><code>dgd/&lt;name&gt;/&lt;service&gt;</code></td><td>Replicas of one service in a DynamoGraphDeployment (<code>v1beta1</code> where served, else <code>v1alpha1</code>)</td><td>The Dynamo operator reconciles it</td></tr>
+    <tr><td>LiteLLM gateway</td><td><code>gateway/&lt;name&gt;/&lt;route&gt;</code></td><td>A route's weight, for a provider or a cluster</td><td>Restarts the gateway</td></tr>
+  </table></div>
+  <p>Tokengrid does not replace any of these. If llm-d or Dynamo ships its own planner, the adapter drives that instead.</p>
+</section>
+
+<section id="forecast" data-group="Guides">
+  <h2>Sleep and wake on a forecast</h2>
+  <p>With <code>--forecast-mins</code>, a model with nothing expected in the horizon is scaled to zero, and one that is asleep with demand due is woken. The forecast is seasonal-naive: the most demand seen at the same point of any earlier period in the window, with one five-minute step of slack either side.</p>
+  <div class="codebox"><pre>tokengrid --curves curves/ --forecast-mins 15 --season-mins 1440 \
+  run --namespace models --prom $PROM --approve</pre></div>
+  <ul>
+    <li>Set <code>--forecast-mins</code> longer than a model takes to load.</li>
+    <li>A period shorter than about half an hour never sleeps: the slack either side of each burst covers the whole period.</li>
+    <li>A first-ever burst is a surprise. <code>--backtest</code> reports it as a regression, and the gate then refuses to sleep that model.</li>
+    <li>Nothing wakes a model on a request nobody forecast. That needs a signal from the request path, which Tokengrid does not sit in.</li>
+  </ul>
+  <p id="soak-fact" class="callout"></p>
+</section>
+
+<section id="clusters" data-group="Guides">
+  <h2>Across clusters</h2>
+  <p><code>place</code> reads several clusters, ranks each place a model already runs by GPU price over measured capacity, and fills the cheapest first. It writes one plan per cluster and the share of each model's traffic per cluster. Each cluster applies its own plan with its own credentials.</p>
+  <div class="codebox"><pre>tokengrid --curves curves/ place --url east=$P_EAST --url west=$P_WEST --prices prices.json --out plans/
+
+# grow where traffic is going, move the traffic, then shrink behind it
+KUBECONFIG=west tokengrid apply plans/west.json --namespace models --prom $P_WEST --approve
+KUBECONFIG=east tokengrid set gateway/gw/west=100 gateway/gw/east=0 --namespace models --prom $P_EAST --approve
+KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAST --approve</pre></div>
+  <p>Placement is greedy and plans no cover for losing a cluster. There is no hub server: plans are files.</p>
+  <p id="xc-fact" class="callout"></p>
+</section>
+
+<section id="deploy" data-group="Guides">
+  <h2>Run it in the cluster</h2>
+  <p>The image is distroless and runs as a non-root user with a read-only root filesystem. As installed it only proposes.</p>
+  <div class="codebox"><pre>docker build -t &lt;your registry&gt;/tokengrid:0.0.1 . && docker push &lt;your registry&gt;/tokengrid:0.0.1
+helm -n &lt;your models&gt; install tokengrid deploy/chart \
+  --set image.repository=&lt;your registry&gt;/tokengrid --set image.tag=0.0.1 \
+  --set prometheus=http://prometheus:9090</pre></div>
+  <p>Without Helm: <code>kubectl -n &lt;your models&gt; apply -f deploy/tokengrid.yaml</code>, which is the chart rendered with its defaults.</p>
+  <div class="tablewrap"><table>
+    <tr><th>Value</th><th>Default</th><th>Meaning</th></tr>
+    <tr><td><code>approve</code></td><td>false</td><td>Act on plans instead of only printing them.</td></tr>
+    <tr><td><code>goal</code></td><td>empty</td><td>Run the operator agent toward this goal every <code>interval</code> seconds. Needs the Claude API key in Secret <code>tokengrid-claude</code>, key <code>ANTHROPIC_API_KEY</code>.</td></tr>
+    <tr><td><code>interval</code></td><td>300</td><td>Seconds between cycles.</td></tr>
+    <tr><td><code>prometheus</code></td><td>http://prometheus:9090</td><td>Where the metrics are.</td></tr>
+    <tr><td><code>globalArgs</code>, <code>args</code></td><td>empty</td><td>Extra options before and after the command.</td></tr>
+    <tr><td><code>rbac.configmaps</code>, <code>rbac.dynamo</code>, <code>rbac.kueue</code></td><td>true, true, false</td><td>Access for the llm-d, Dynamo and Kueue adapters. Turn off what you do not use.</td></tr>
+    <tr><td><code>curves.configMap</code></td><td>empty</td><td>ConfigMap of capacity curves (<code>kubectl create configmap tokengrid-curves --from-file=curves/</code>). Without curves the controller proposes nothing.</td></tr>
+    <tr><td><code>journal.persistentVolumeClaim</code></td><td>empty</td><td>Keep the journal across restarts.</td></tr>
+  </table></div>
+  <h3>What it is allowed to do</h3>
+  <p>In its namespace: read pods and replica sets, patch Deployments and their scale, update ConfigMaps and DynamoGraphDeployments. With <code>rbac.kueue</code>: update ClusterQueues. It cannot delete anything, create pods or read Secrets. Kubernetes cannot narrow <code>update</code> to single objects, so the ConfigMap rule covers every ConfigMap in the namespace.</p>
+</section>
+
+<section id="records" data-group="Guides">
+  <h2>Records, tracing and MCP</h2>
+  <ul>
+    <li><b>Journal.</b> <code>--journal file</code> appends every proposal and result, including the agent's full transcript. <code>tokengrid journal file</code> prints <code>N entries, chain intact</code> or says where the chain breaks.</li>
+    <li><b>Tracing.</b> Set <code>OTEL_EXPORTER_OTLP_ENDPOINT</code>. One run is one trace; each agent turn is a <code>gen_ai</code> span with its token counts.</li>
+    <li><b>MCP.</b> <code>tokengrid mcp --url $PROM</code> serves <code>fleet_report</code> and <code>replica_advice</code> on standard input and output, read-only, to any agent that speaks the Model Context Protocol.</li>
+  </ul>
+</section>
+
+<section id="lab" data-group="Reference">
+  <h2>What each lab script proves</h2>
+  <div class="tablewrap"><table>
+    <tr><th>Script</th><th>Does</th><th>Runs in CI</th></tr>
+    <tr><td><code>lab/up.sh</code></td><td>Creates the lab cluster and everything in it. Every version is pinned.</td><td>Yes</td></tr>
+    <tr><td><code>lab/e2e.sh</code></td><td>Asserts each stage against the lab's known layout: report, advice, replay, apply and rollback, quota, gateway route, MCP, router and Dynamo targets, forecast backtest, placement, wake, stay asleep.</td><td>Yes</td></tr>
+    <tr><td><code>lab/replay.sh</code></td><td>Sends the public Azure LLM inference trace through the llm-d router.</td><td>No</td></tr>
+    <tr><td><code>lab/sweep.sh &lt;service&gt;</code></td><td>Stepped load test with inference-perf; feeds <code>curve</code>.</td><td>No</td></tr>
+    <tr><td><code>lab/xc.sh</code></td><td>A second cluster with a different GPU type and the real Dynamo operator; measures, places, and moves a model across the two.</td><td>No</td></tr>
+    <tr><td><code>lab/soak.sh</code></td><td>The controller with approval on a model used one minute in forty: it must sleep, be awake for the next burst, and lose no request.</td><td>No</td></tr>
+    <tr><td><code>lab/rollback.sh</code></td><td>Overloads a model, tells the agent to shrink it anyway, and requires the rollback, no further change, and a dry run on the next cycle.</td><td>No (calls the Claude API)</td></tr>
+  </table></div>
+</section>
+
+<section id="faq" data-group="Reference">
+  <h2>Questions</h2>
+  <h3>What happens if Tokengrid goes down?</h3>
+  <p>Nothing changes. Your gateway, router and model servers keep serving on the last settings it wrote.</p>
+  <h3>Can the agent break my cluster?</h3>
+  <p>It can only ask for changes the gate allows, a few per run, each verified and undone on a latency miss. In the cluster, its service account cannot delete or create workloads. It can still make a change that passes verification and is wrong for a reason latency does not show, which is why the default is to propose.</p>
+  <h3>Does it need the agent?</h3>
+  <p>No. <code>prom</code>, <code>--advise</code>, <code>apply</code>, <code>run</code>, <code>route</code> and <code>place</code> are deterministic and call no model.</p>
+  <h3><code>doctor</code> says the first-token histogram has no bucket at my target.</h3>
+  <p>Pick a <code>--ttft</code> that is a bucket bound of <code>vllm:time_to_first_token_seconds</code> on your servers. The check counts requests in that bucket.</p>
+  <h3>A change was skipped as stale.</h3>
+  <p>The live value was not what the plan expected, because something else changed it. Make a new plan.</p>
+  <h3>Why did it not sleep a model that looks idle?</h3>
+  <p>Either demand is due inside the forecast horizon, or the model has no history of a full period yet, or a backtest found a burst the forecast would have missed.</p>
+</section>
+</article>
+</div>
+
+<footer><div class="wrap">
+  <span>Tokengrid · Apache-2.0</span>
+  <a href="./">Product</a><a href="https://github.com/dshakes/tokengrid">GitHub</a><a href="https://github.com/dshakes/tokengrid/blob/main/docs/DESIGN.md">Design</a>
+</div></footer>
+
+<script src="data/run.js"></script>
+<script src="site.js"></script>
+<script>
+const toc = document.getElementById("toc"), secs = [...document.querySelectorAll("#doc > section")];
+let group = "";
+toc.innerHTML = secs.map((s) => {
+  const h = s.querySelector("h1, h2").textContent, g = s.dataset.group !== group ? `<b>${(group = s.dataset.group)}</b>` : "";
+  return `${g}<a href="#${s.id}">${h}</a>`;
+}).join("");
+const links = [...toc.querySelectorAll("a")];
+const spy = new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) links.forEach((a) => a.classList.toggle("on", a.hash === "#" + e.target.id)); }), { rootMargin: "-20% 0px -70% 0px" });
+secs.forEach((s) => spy.observe(s));
+document.getElementById("filter").oninput = (e) => {
+  const q = e.target.value.trim().toLowerCase();
+  secs.forEach((s, i) => { const hit = !q || s.textContent.toLowerCase().includes(q); s.classList.toggle("hide", !hit); links[i].classList.toggle("hide", !hit); });
+};
+const F = (window.TG || {}).facts || {};
+[["soak-fact", F.soakDoc], ["xc-fact", F.xcDoc]].forEach(([id, text]) => { const el = document.getElementById(id); if (text) el.innerHTML = "<b>In the lab.</b> " + text.replace(/`([^`]+)`/g, "<code>$1</code>"); else el.remove(); });
+window.addCopy(document);
+</script>
+</body>
+</html>

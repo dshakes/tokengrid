@@ -3,537 +3,549 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tokengrid: the decision plane for LLM inference</title>
-<meta name="description" content="Tokengrid measures your GPU fleet, decides what runs where, and drives llm-d, Kueue, Dynamo and your gateway to do it. An agent runs the loop; requests never pass through it. Open source.">
-<meta property="og:title" content="Tokengrid: the decision plane for LLM inference">
-<meta property="og:description" content="Measures your GPU fleet, decides what runs where, and drives the systems you already run. Never in the request path.">
-<meta property="og:type" content="website">
-<meta property="og:url" content="https://dshakes.github.io/tokengrid/">
+<title>Tokengrid</title>
+<meta name="description" content="Give your GPU fleet a goal. Tokengrid is an open-source decision plane for LLM inference: an agent plans, makes one gated change, verifies latency and decides the next, driving llm-d, Kueue, Dynamo and your gateway.">
+<meta property="og:title" content="Tokengrid: give your GPU fleet a goal">
+<meta property="og:description" content="Open-source decision plane for LLM inference. Requests never pass through it.">
 <meta property="og:image" content="https://dshakes.github.io/tokengrid/assets/social.png">
-<meta name="twitter:card" content="summary_large_image">
-<meta name="color-scheme" content="dark">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="site.css">
 <style>
-:root{--bg:#07090D;--panel:#0E131B;--panel2:#0A0E14;--line:#1E2733;--line2:#2B3644;--text:#F4F7FA;--mute:#8A97A6;--dim:#5B6877;--acc:#35E0A1;--acc2:#6AA8FF;--warn:#F5B84B;--vio:#A78BFA;
- --sans:"Inter var",Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace}
-*{box-sizing:border-box}
-html{scroll-behavior:smooth}
-body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 var(--sans);-webkit-font-smoothing:antialiased;overflow-x:hidden}
-a{color:inherit;text-decoration:none}
-.wrap{max-width:1180px;margin:0 auto;padding:0 28px;position:relative}
-code,pre,.mono{font-family:var(--mono)}
-pre{margin:0;font-size:13px;line-height:1.6;white-space:pre-wrap;word-break:break-word}
-button{font:inherit;color:inherit;cursor:pointer}
-:focus-visible{outline:2px solid var(--acc2);outline-offset:3px;border-radius:8px}
+/* Hero */
+.hero { padding: clamp(28px, 5vw, 64px) 0 0; }
+.slab { display: grid; gap: clamp(24px, 3vw, 36px); }
+.slab .top { display: grid; grid-template-columns: 1.2fr .8fr; gap: 32px; align-items: end; }
+.cta { display: flex; flex-wrap: wrap; gap: 10px; }
+.facts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.facts div { border: 1px solid var(--line); background: var(--card); border-radius: 12px; padding: 14px 16px; display: grid; gap: 6px; }
+.facts b { font: 650 clamp(1.5rem, 2.4vw, 2rem)/1 var(--display); letter-spacing: -.03em; }
+.facts span { font: 400 .8rem/1.35 var(--body); color: var(--mute); }
+@media (max-width: 900px) { .slab .top { grid-template-columns: 1fr; } }
 
-/* backdrop */
-.sky{position:absolute;inset:0 0 auto 0;height:1100px;pointer-events:none;overflow:hidden;z-index:0}
-.sky:before{content:"";position:absolute;inset:0;background:
-  radial-gradient(700px 420px at 50% -40px,rgba(53,224,161,.20),transparent 70%),
-  radial-gradient(620px 420px at 86% 180px,rgba(106,168,255,.14),transparent 70%),
-  radial-gradient(520px 380px at 10% 260px,rgba(167,139,250,.10),transparent 70%)}
-.sky:after{content:"";position:absolute;inset:0;background-image:linear-gradient(var(--line) 1px,transparent 1px),linear-gradient(90deg,var(--line) 1px,transparent 1px);background-size:56px 56px;opacity:.35;
-  -webkit-mask-image:radial-gradient(900px 620px at 50% 120px,#000,transparent 75%);mask-image:radial-gradient(900px 620px at 50% 120px,#000,transparent 75%)}
+/* The board: the recorded run, steppable. */
+.board { background: var(--card); border: 1px solid var(--line); color: var(--ink); border-radius: 14px; display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); overflow: hidden; }
+.board > div { padding: clamp(18px, 2.4vw, 28px); min-width: 0; }
+.board .log { border-right: 1px solid var(--line); display: grid; grid-template-rows: auto 1fr auto; gap: 14px; }
+.goal { font: 600 1.06rem/1.35 var(--display); letter-spacing: -.01em; }
+.goal small { display: block; font: 600 .72rem/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--coral); margin-bottom: 8px; }
+.beats { list-style: none; margin: 0; padding: 0; height: 330px; overflow-y: auto; display: grid; align-content: start; gap: 6px; scrollbar-width: thin; }
+.beats li { display: grid; grid-template-columns: 26px 1fr; gap: 10px; padding: 8px 10px; border-radius: 10px; font-size: .9rem; line-height: 1.4; color: var(--mute); cursor: pointer; }
+.beats li.on { background: var(--paper); color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--ink); }
+.beats li.later { opacity: .38; }
+.beats li > b { font: 600 .7rem/1.7 var(--mono); color: var(--mute); }
+.beats .tool { font: 500 .8rem/1.4 var(--mono); }
+.beats .tool em { font-style: normal; color: var(--mute); }
+.beats .change { font: 600 .86rem/1.4 var(--mono); color: var(--ink); }
+.beats .change span { color: var(--ok); }
+.beats .change span.bad { color: var(--coral); }
+.controls { display: flex; align-items: center; gap: 8px; }
+.controls input[type=range] { flex: 1; accent-color: var(--blue); min-width: 60px; }
+.controls button { height: 36px; min-width: 36px; padding: 0 12px; border-radius: 999px; border: 1.5px solid var(--ink); background: var(--card); color: var(--ink); font: 600 .82rem/1 var(--mono); cursor: pointer; }
+.controls button.play { background: var(--ink); color: var(--paper); }
+.fleet { display: grid; gap: 16px; align-content: start; }
+.rack { display: grid; grid-template-columns: 76px repeat(4, minmax(0, 1fr)); gap: 8px; align-items: center; }
+.rack > span { font: 600 .74rem/1.2 var(--mono); color: var(--mute); }
+.meters { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.meter { background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; display: grid; gap: 4px; }
+.meter b { font: 650 1.5rem/1 var(--display); letter-spacing: -.03em; }
+.meter span { font: 500 .72rem/1.3 var(--mono); color: var(--mute); }
+.bar { height: 6px; border-radius: 3px; background: var(--idle); overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--ok); border-radius: 3px; transition: width .5s; }
+.verdict { font-size: .9rem; color: var(--mute); border-top: 1px solid var(--line); padding-top: 14px; }
+.verdict b { color: var(--ink); }
+.note { font: 400 .78rem/1.45 var(--mono); opacity: .8; }
+@media (max-width: 900px) { .board { grid-template-columns: 1fr; } .board .log { border-right: 0; border-bottom: 1px solid var(--line); } .beats { height: 250px; } }
 
-nav{position:sticky;top:0;z-index:30;background:rgba(7,9,13,.72);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-bottom:1px solid rgba(255,255,255,.06)}
-nav .wrap{display:flex;align-items:center;gap:26px;height:60px}
-.brand{display:flex;align-items:center;gap:10px;font-weight:750;font-size:18px;letter-spacing:-.4px}
-.mark{display:grid;grid-template-columns:repeat(3,7px);gap:2px}.mark i{width:7px;height:7px;border-radius:2px;background:var(--line2)}.mark i.a{background:var(--acc)}.mark i.b{background:var(--acc2)}
-nav a.l{color:var(--mute);font-size:14.5px;transition:color .15s}nav a.l:hover{color:var(--text)}
-.sp{flex:1}
-.btn{display:inline-flex;align-items:center;gap:8px;border-radius:999px;padding:10px 18px;font-weight:600;font-size:15px;border:1px solid var(--line2);background:rgba(255,255,255,.03);transition:transform .15s,border-color .15s,background .15s}
-.btn:hover{border-color:var(--mute);transform:translateY(-1px)}
-.btn.primary{background:var(--text);color:#07090D;border-color:var(--text)}
-.btn.primary:hover{background:#fff}
-.btn.sm{padding:7px 14px;font-size:14px}
+/* Waste */
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(24px, 4vw, 56px); align-items: center; }
+@media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+.stack { display: flex; height: 76px; border-radius: 16px; overflow: hidden; gap: 3px; }
+.stack div { min-width: 6px; display: grid; place-items: center; font: 600 .95rem/1 var(--display); color: var(--ink); background: var(--idle); cursor: pointer; transition: opacity .2s; }
+.stack.pick div:not(.sel) { opacity: .3; }
+.keys div { cursor: pointer; border-radius: 8px; padding: 4px 6px; margin: -4px -6px; }
+.keys div.sel { background: var(--card); box-shadow: 0 0 0 1px var(--line); }
+.stack div.work { background: var(--blue); color: var(--on-blue); }
+.stack div.cold { background: repeating-linear-gradient(135deg, var(--idle) 0 7px, color-mix(in srgb, var(--mute) 30%, var(--idle)) 7px 9px); }
+.stack div.spare { background: color-mix(in srgb, var(--coral) 80%, var(--paper)); color: #fff; }
+.keys { display: grid; gap: 10px; margin-top: 18px; }
+.keys div { display: grid; grid-template-columns: 14px 1fr auto; gap: 12px; align-items: baseline; font-size: .95rem; }
+.keys i { width: 14px; height: 14px; border-radius: 4px; background: var(--idle); border: 1px solid var(--line); align-self: center; }
+.keys b { font: 600 .9rem/1 var(--mono); }
 
-.hero{padding:86px 0 40px;text-align:center;position:relative}
-.pill{display:inline-flex;align-items:center;gap:9px;border:1px solid var(--line2);background:rgba(255,255,255,.03);border-radius:999px;padding:6px 14px 6px 10px;font-size:13.5px;color:var(--mute);margin-bottom:26px}
-.pill i{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 4px rgba(53,224,161,.18);animation:beat 2.2s ease-in-out infinite}
-@keyframes beat{50%{box-shadow:0 0 0 8px rgba(53,224,161,0)}}
-h1{font-size:clamp(44px,7.4vw,92px);line-height:.98;letter-spacing:-.045em;margin:0 auto 24px;font-weight:800;max-width:12em}
-h1 em{font-style:normal;background:linear-gradient(92deg,var(--acc) 0%,#7CF0D0 35%,var(--acc2) 100%);-webkit-background-clip:text;background-clip:text;color:transparent}
-.lede{font-size:clamp(17px,1.7vw,21px);color:var(--mute);max-width:39em;margin:0 auto 32px}
-.lede b{color:var(--text);font-weight:600}
-.cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+/* Wiring diagram */
+.wire { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 20px; }
+.wire .tabs { display: grid; gap: 6px; align-content: start; }
+.wire .tabs button { text-align: left; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; display: grid; gap: 2px; font: 600 .98rem/1.2 var(--body); }
+.wire .tabs button small { font: 400 .76rem/1.3 var(--mono); color: var(--mute); }
+.wire .tabs button[aria-selected=true] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.wire .tabs button[aria-selected=true] small { color: var(--coral); }
+.wire .stage { padding: 20px; display: grid; gap: 16px; }
+.wire svg { width: 100%; height: auto; display: block; }
+.wire svg text { font-family: var(--body); fill: var(--ink); }
+.wire svg .m { font-family: var(--mono); fill: var(--mute); font-size: 12px; }
+.wire svg .bx { fill: var(--card); stroke: var(--line); stroke-width: 1.5; }
+.wire svg .tg { fill: var(--ink); } .wire svg .tgt { fill: var(--paper); }
+.wire svg .bx.on { stroke: var(--coral); stroke-width: 3; }
+.wire svg .ln { stroke: var(--line); stroke-width: 2; fill: none; }
+.wire svg .ln.on { stroke: var(--coral); stroke-width: 3; stroke-dasharray: 7 7; animation: flow 1s linear infinite; }
+.wire svg .req { fill: var(--mute); }
+@keyframes flow { to { stroke-dashoffset: -14; } }
+.detail { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.detail div { display: grid; gap: 6px; align-content: start; font-size: .92rem; }
+.detail small { font: 600 .7rem/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--mute); }
+@media (max-width: 900px) { .wire { grid-template-columns: 1fr; } .wire .tabs { grid-template-columns: repeat(2, 1fr); } .detail { grid-template-columns: 1fr; } }
 
-/* replay stage */
-.stage{margin:58px auto 0;max-width:1120px;border-radius:20px;border:1px solid var(--line2);background:linear-gradient(180deg,rgba(18,24,33,.92),rgba(10,14,20,.96));box-shadow:0 40px 120px -30px rgba(53,224,161,.25),0 0 0 1px rgba(255,255,255,.03) inset;text-align:left;overflow:hidden;position:relative}
-.stagebar{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line)}
-.stagebar s{width:11px;height:11px;border-radius:50%;background:var(--line2);display:block}
-.stagebar span{font:12.5px var(--mono);color:var(--dim);margin-left:10px}
-.stagebar em{margin-left:auto;font:normal 12px var(--mono);color:var(--acc);border:1px solid rgba(53,224,161,.35);border-radius:999px;padding:2px 10px}
-.stagegrid{display:grid;grid-template-columns:1fr 1.08fr}
-.fleetside{padding:22px;border-right:1px solid var(--line)}
-.termside{padding:20px 22px;height:520px;overflow:hidden;font:13.5px/1.75 var(--mono)}
-.goal{border:1px solid rgba(53,224,161,.35);background:rgba(53,224,161,.06);border-radius:14px;padding:12px 14px;margin-bottom:16px}
-.goal span{font:600 11px var(--mono);letter-spacing:1.2px;text-transform:uppercase;color:var(--acc)}
-.goal p{margin:5px 0 0;font-size:15.5px;font-weight:600;line-height:1.4}
-.chip+.t-mute{margin-left:2px}
-.phase{display:flex;gap:6px;margin-bottom:16px;flex-wrap:wrap}
-.phase span{font:600 11.5px var(--mono);letter-spacing:.8px;text-transform:uppercase;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:4px 10px;transition:all .3s}
-.phase span.on{color:#07090D;background:var(--acc);border-color:var(--acc)}
-.phase span.done{color:var(--acc);border-color:rgba(53,224,161,.4)}
-.rowlab{font:12px var(--mono);color:var(--dim);margin:12px 0 7px;display:flex;justify-content:space-between}
-.gpus{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}
-.gpu{border-radius:12px;padding:11px 11px 10px;min-height:70px;border:1px solid var(--line2);background:var(--panel2);transition:background .5s,border-color .5s,box-shadow .5s,transform .5s;position:relative;overflow:hidden}
-.gpu b{display:block;font-size:14px;letter-spacing:-.2px}.gpu span{font:11.5px var(--mono);color:var(--mute)}
-.gpu.serving{border-color:rgba(53,224,161,.55);background:rgba(53,224,161,.09)}
-.gpu.serving:after{content:"";position:absolute;left:0;bottom:0;height:2px;width:40%;background:var(--acc);animation:run 1.6s linear infinite}
-@keyframes run{from{transform:translateX(-100%)}to{transform:translateX(350%)}}
-.gpu.cold{border-color:rgba(245,184,75,.6);background:rgba(245,184,75,.08)}
-.gpu.batch{border-color:rgba(106,168,255,.6);background:rgba(106,168,255,.10)}
-.gpu.free{border-style:dashed;opacity:.75}
-.gpu.flash{box-shadow:0 0 0 2px var(--acc),0 0 34px rgba(53,224,161,.5);transform:scale(1.03)}
-.tally{display:flex;gap:18px;margin-top:16px;font:12.5px var(--mono);color:var(--mute);flex-wrap:wrap}
-.tally b{color:var(--text);font-size:15px;margin-right:5px}
-.t-cmd{color:var(--text)}.t-cmd:before{content:"$ ";color:var(--acc)}
-.t-mute{color:var(--dim)}.t-ok{color:var(--acc)}.t-blue{color:var(--acc2)}.t-warn{color:var(--warn)}.t-say{color:#C9D3DE}
-.cur{display:inline-block;width:8px;height:15px;background:var(--acc);vertical-align:-2px;animation:blink 1s steps(2) infinite}
-@keyframes blink{50%{opacity:0}}
-.chip{display:inline-block;border:1px solid var(--line2);border-radius:7px;padding:0 8px;margin:0 6px 4px 0;color:var(--acc2);font-size:12.5px}
-.stagefoot{display:flex;justify-content:space-between;gap:12px;padding:10px 16px;border-top:1px solid var(--line);font:12px var(--mono);color:var(--dim);flex-wrap:wrap}
-.stagefoot button{background:none;border:0;color:var(--mute);padding:0}.stagefoot button:hover{color:var(--text)}
+/* Features: pick a capability, see it move */
+.wire.xp { grid-template-columns: 1fr; gap: 12px; }
+.wire.xp .tabs { grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); }
+.wire.xp .tabs button { padding: 10px 12px; font-size: .92rem; }
+.xp .stage { align-content: start; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); column-gap: 28px; }
+.xp .stage > .viz { grid-column: 2; grid-row: 1 / span 3; align-self: start; }
+.xp .stage > p:first-child { font-size: 1.12rem; color: var(--ink); }
+@media (max-width: 900px) { .xp .stage { grid-template-columns: 1fr; } .xp .stage > .viz { grid-column: 1; grid-row: auto; } }
+.xp .stage > p { color: var(--mute); max-width: 62ch; }
+.viz { border: 1px solid var(--line); border-radius: 12px; padding: 18px; display: grid; gap: 14px; background: var(--paper); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; padding: 3px; background: var(--card); justify-self: start; }
+.seg button { border: 0; background: none; color: var(--mute); font: 600 .82rem/1 var(--body); padding: 7px 14px; border-radius: 999px; cursor: pointer; }
+.seg button[aria-pressed=true] { background: var(--ink); color: var(--paper); }
+.rows { display: grid; gap: 10px; }
+.row { display: grid; grid-template-columns: minmax(90px, 190px) 1fr 104px; gap: 12px; align-items: center; font: 500 .84rem/1.2 var(--mono); }
+.row .track { height: 18px; border-radius: 5px; background: var(--idle); overflow: hidden; }
+.row .track i { display: block; height: 100%; background: var(--blue); border-radius: 5px; transition: width .6s cubic-bezier(.2,.8,.2,1); }
+.row .track i.sun { background: var(--sun); }
+.row b { text-align: right; font-weight: 600; white-space: nowrap; } .row span { color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font: 500 .82rem/1.2 var(--mono); }
+.flow span { border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 9px 12px; }
+.flow span.ok { border-color: var(--ok); color: var(--ok); } .flow span.bad { border-color: var(--coral); color: var(--coral); } .flow span.off { opacity: .35; }
+.flow i { color: var(--mute); font-style: normal; }
+.spark { display: flex; align-items: end; gap: 3px; height: 84px; }
+.spark i { flex: 1; background: var(--blue); border-radius: 3px 3px 0 0; min-height: 3px; cursor: pointer; }
+.spark i.z { background: var(--idle); } .spark i.sel { outline: 2px solid var(--coral); outline-offset: 1px; }
+.chain { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chain button { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 8px; padding: 10px 12px; font: 600 .8rem/1.3 var(--mono); cursor: pointer; text-align: left; }
+.chain button[aria-pressed=true] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+.cap { font: 400 .8rem/1.5 var(--mono); color: var(--mute); overflow-wrap: anywhere; } .cap b { color: var(--ink); font-weight: 600; }
+@media (max-width: 640px) { .row { grid-template-columns: 84px 1fr 64px; } }
 
-.marq{margin:64px 0 0;text-align:center}
-.marq p{font:600 12px var(--mono);letter-spacing:2px;text-transform:uppercase;color:var(--dim);margin:0 0 18px}
-.logos{display:flex;gap:14px 38px;justify-content:center;flex-wrap:wrap;font-weight:700;font-size:19px;letter-spacing:-.3px;color:#7D8A99}
-.logos span{transition:color .2s}.logos span:hover{color:var(--text)}
+/* Start */
+.paths { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+.paths button { padding: 10px 16px; border-radius: 999px; border: 1.5px solid var(--line); background: var(--card); color: var(--ink); font: 600 .92rem/1 var(--body); cursor: pointer; }
+.paths button[aria-selected=true] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.steps { display: grid; gap: 14px; counter-reset: s; }
+.step { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 16px; }
+.step::before { counter-increment: s; content: counter(s); width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--line); background: var(--card); color: var(--ink); display: grid; place-items: center; font: 600 .95rem/1 var(--mono); }
+.step > div { display: grid; gap: 8px; }
+.step p { color: var(--mute); font-size: .95rem; }
 
-section{padding:110px 0;position:relative}
-.kick{font:600 12.5px var(--mono);letter-spacing:2.2px;color:var(--acc);text-transform:uppercase;margin-bottom:14px}
-h2{font-size:clamp(32px,4.4vw,56px);line-height:1.03;letter-spacing:-.035em;margin:0 0 16px;font-weight:780;max-width:16em}
-h2 span{color:var(--dim)}
-.sub{color:var(--mute);font-size:18px;max-width:38em;margin:0 0 44px}
-h3{font-size:19px;letter-spacing:-.2px;margin:0 0 6px}
-
-.stats{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);border-radius:20px;overflow:hidden;background:var(--panel2)}
-.stat{padding:30px 26px;border-right:1px solid var(--line)}.stat:last-child{border-right:0}
-.stat b{display:block;font-size:clamp(40px,5vw,64px);line-height:1;letter-spacing:-.04em;font-weight:800;font-variant-numeric:tabular-nums}
-.stat:first-child b{color:var(--acc)}
-.stat p{margin:12px 0 4px;font-weight:600}.stat small{color:var(--dim);font:12.5px/1.5 var(--mono);display:block}
-
-/* scrolly */
-.scrolly{display:grid;grid-template-columns:1.25fr 1fr;gap:48px;align-items:start}
-.sticky{position:sticky;top:92px}
-.dia{border:1px solid var(--line);border-radius:20px;background:radial-gradient(600px 300px at 70% 0,rgba(53,224,161,.07),transparent 70%),var(--panel2);padding:14px}
-.dia svg{display:block;width:100%;height:auto}
-.node{cursor:pointer}.node rect{transition:stroke .3s,fill .3s,filter .3s}
-.node.on rect{stroke:var(--acc);fill:rgba(53,224,161,.12);filter:drop-shadow(0 0 14px rgba(53,224,161,.45))}
-.node:hover rect{stroke:var(--mute)}.node.on:hover rect{stroke:var(--acc)}
-.step{min-height:62vh;padding:10px 0 40px;opacity:.28;transition:opacity .4s}
-.step.on{opacity:1}
-.step .n{font:600 12.5px var(--mono);color:var(--acc);letter-spacing:1.5px}
-.step h3{font-size:30px;letter-spacing:-.03em;margin:8px 0 10px}
-.step p{color:var(--mute);margin:0 0 16px;font-size:17px}
-.code{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;position:relative}
-.code+.code{margin-top:8px}
-.code label,.lab{display:block;font:600 11px var(--mono);color:var(--dim);letter-spacing:1px;text-transform:uppercase;margin-bottom:6px}
-.code .cp{position:absolute;top:8px;right:8px;font-size:11.5px;padding:2px 9px;border-radius:7px;border:1px solid var(--line2);background:var(--panel);color:var(--mute)}
-.code .cp:hover{color:var(--text)}
-.code.out pre{color:#B8C4D0}
-
-/* agent */
-.duo{display:grid;grid-template-columns:1fr 1fr;gap:20px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:26px;position:relative;overflow:hidden}
-.card.glow:before{content:"";position:absolute;inset:-1px;border-radius:20px;padding:1px;background:linear-gradient(140deg,rgba(53,224,161,.6),transparent 35%,transparent 65%,rgba(106,168,255,.5));-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;pointer-events:none}
-.bubble{border-radius:16px;padding:12px 16px;max-width:92%;margin-bottom:12px;font-size:15.5px}
-.bubble.q{background:var(--text);color:#07090D;margin-left:auto;font-weight:600;border-bottom-right-radius:4px}
-.bubble.a{background:var(--panel2);border:1px solid var(--line);border-bottom-left-radius:4px}
-.bubble.a p{margin:0 0 9px}.bubble.a p:last-child{margin:0}.bubble.a ul{margin:6px 0;padding-left:20px}
-.bubble code,.prose code{font-size:13px;background:rgba(255,255,255,.06);padding:1px 5px;border-radius:5px}
-.meta{font:12px var(--mono);color:var(--dim);margin-top:4px}
-.tag{font:12px var(--mono);color:var(--mute);border:1px solid var(--line2);border-radius:999px;padding:3px 10px;display:inline-block;margin:0 6px 6px 0}
-.tag.w{color:var(--acc);border-color:rgba(53,224,161,.5)}
-.prose{color:#C9D3DE;font-size:15.5px}.prose p{margin:0 0 10px}
-.risks{margin:0;padding:0;list-style:none}.risks li{padding:9px 0 9px 26px;border-top:1px solid var(--line);position:relative;color:var(--mute);font-size:14.5px}
-.risks li:before{content:"!";position:absolute;left:0;top:9px;width:17px;height:17px;border-radius:50%;border:1px solid var(--warn);color:var(--warn);font:700 11px/16px var(--mono);text-align:center}
-.gate{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
-.gate span{display:inline-flex;gap:7px;align-items:center;font:12.5px var(--mono);border:1px solid rgba(53,224,161,.4);color:var(--acc);border-radius:999px;padding:5px 12px}
-
-/* bento */
-.bento{display:grid;grid-template-columns:repeat(6,1fr);gap:16px}
-.cell{grid-column:span 2;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:24px;min-height:230px;display:flex;flex-direction:column;transition:border-color .25s,transform .25s}
-.cell:hover{border-color:var(--line2);transform:translateY(-3px)}
-.cell.w3{grid-column:span 3}.cell.w4{grid-column:span 4}
-.cell p{color:var(--mute);margin:0;font-size:15px}
-.cell .viz{margin-top:auto;padding-top:20px}
-.cell .via{font:600 11px var(--mono);letter-spacing:1.2px;text-transform:uppercase;color:var(--acc2);margin-bottom:10px}
-.bars{display:flex;gap:7px;align-items:flex-end;height:54px}.bars i{flex:1;border-radius:5px 5px 0 0;background:var(--acc);opacity:.85;transition:height .8s}
-.bars i.off{background:var(--line2)}
-.split{height:34px;border-radius:9px;overflow:hidden;display:flex;gap:2px;font:600 12.5px var(--mono)}
-.split div{display:grid;place-items:center;color:#07090D;transition:flex 1.2s cubic-bezier(.2,.8,.2,1);min-width:0;overflow:hidden;white-space:nowrap}
-.kv{display:flex;justify-content:space-between;font:12.5px var(--mono);color:var(--mute);margin-top:8px}
-.kv b{color:var(--text)}
-.chain{display:flex;align-items:center;gap:0;font:12px var(--mono);color:var(--mute);flex-wrap:wrap}
-.chain span{border:1px solid var(--line2);border-radius:8px;padding:5px 9px;background:var(--panel2)}
-.chain i{width:18px;height:1px;background:var(--acc);display:block}
-.dots{display:flex;gap:10px;align-items:center;font:12.5px var(--mono);color:var(--mute);flex-wrap:wrap}
-.dots s{display:block;width:26px;height:26px;border-radius:8px;border:1px solid var(--line2)}
-.dots s.on{background:rgba(53,224,161,.14);border-color:var(--acc)}.dots s.zz{border-style:dashed;opacity:.7}
-
-/* found */
-.found{display:grid;grid-template-columns:1fr 1fr;gap:20px}
-.found .card h3{font-size:22px;letter-spacing:-.02em}
-.found .card p{color:var(--mute);margin:8px 0 0}
-.badge{display:inline-block;font:600 11px var(--mono);letter-spacing:1px;text-transform:uppercase;border-radius:999px;padding:3px 10px;margin-bottom:14px;border:1px solid rgba(245,184,75,.5);color:var(--warn)}
-.badge.ok{border-color:rgba(53,224,161,.5);color:var(--acc)}
-.rules{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:20px}
-.rule{border-top:1px solid var(--line2);padding-top:18px}.rule b{display:block;font-size:17px;margin-bottom:6px}.rule span{color:var(--mute);font-size:14.5px}
-.rule i{font:normal 600 12px var(--mono);color:var(--acc);display:block;margin-bottom:10px}
-
-/* start */
-.kiosk{display:grid;grid-template-columns:.8fr 1.4fr;gap:20px;align-items:start}
-.field{margin-bottom:14px}
-input[type=text]{width:100%;font:14px var(--mono);padding:11px 13px;border-radius:11px;border:1px solid var(--line2);background:var(--panel2);color:var(--text)}
-.sw{display:flex;gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--line);font-size:15px;cursor:pointer}
-.sw input{appearance:none;-webkit-appearance:none;width:36px;height:21px;border-radius:999px;background:var(--line2);position:relative;transition:background .2s;margin:0;cursor:pointer;flex:none}
-.sw input:after{content:"";position:absolute;top:3px;left:3px;width:15px;height:15px;border-radius:50%;background:var(--text);transition:transform .2s}
-.sw input:checked{background:var(--acc)}.sw input:checked:after{transform:translateX(15px);background:#07090D}
-.term{border:1px solid var(--line2);border-radius:16px;background:var(--panel2);overflow:hidden}
-.term .stagebar{background:var(--panel)}
-.term .body{padding:8px 18px 18px}
-.term .blk{padding:12px 0;border-bottom:1px solid var(--line);position:relative}.term .blk:last-child{border:0}
-.term .blk .cp{position:absolute;top:10px;right:0;font-size:11.5px;padding:2px 9px;border-radius:7px;border:1px solid var(--line2);background:var(--panel);color:var(--mute)}
-.term .blk pre{padding-right:54px}
-.term .c{color:var(--dim)}
-
-table{border-collapse:collapse;width:100%;font-size:14.5px}
-th,td{text-align:left;padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:top}
-tr:last-child td{border-bottom:0}
-th{font:600 11px var(--mono);color:var(--dim);letter-spacing:1px;text-transform:uppercase}
-td.ok{color:var(--acc)}td.no{color:var(--mute)}
-details summary{cursor:pointer;color:var(--mute);font-size:15px;padding:16px 0}
-
-.final{text-align:center;padding:120px 0 90px}
-.final h2{margin:0 auto 18px}
-footer{border-top:1px solid var(--line);padding:30px 0 50px;color:var(--dim);font-size:14px}
-footer a{color:var(--mute)}footer a:hover{color:var(--text)}
-
-.js .rv{opacity:0;transform:translateY(22px);transition:opacity .7s,transform .7s}.js .rv.in{opacity:1;transform:none}
-@media (max-width:960px){.stagegrid,.scrolly,.duo,.found,.kiosk{grid-template-columns:1fr}.fleetside{border-right:0;border-bottom:1px solid var(--line)}.stats{grid-template-columns:1fr 1fr}.stat:nth-child(2){border-right:0}.stat:nth-child(-n+2){border-bottom:1px solid var(--line)}
- .sticky{position:static}.step{min-height:0;opacity:1}.bento{grid-template-columns:1fr}.cell,.cell.w3,.cell.w4{grid-column:auto}.rules{grid-template-columns:1fr 1fr}nav a.l{display:none}section{padding:76px 0}}
-@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}.rv{opacity:1;transform:none}}
+/* Status */
+.caught { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+.caught .card { padding: 20px; display: grid; gap: 8px; align-content: start; font-size: .93rem; }
+.caught .card p { color: var(--mute); }
+.caught .card p b { color: var(--ink); }
 </style>
 </head>
 <body>
-<div class="sky" aria-hidden="true"></div>
-<nav><div class="wrap">
-  <a class="brand" href="#top"><span class="mark" aria-hidden="true"><i></i><i></i><i class="a"></i><i></i><i class="a"></i><i class="b"></i><i class="a"></i><i class="a"></i><i class="a"></i></span>tokengrid</a>
-  <a class="l" href="#how">How it works</a><a class="l" href="#agent">The agent</a><a class="l" href="#drives">What it drives</a><a class="l" href="#start">Start</a>
-  <span class="sp"></span>
-  <a class="btn sm" href="https://github.com/dshakes/tokengrid">★ GitHub</a>
-</div></nav>
-
-<header class="hero" id="top"><div class="wrap">
-  <div class="pill"><i></i><span id="pill">Open source · everything below is a recorded run</span></div>
-  <h1>Give your GPU fleet a goal. <em>An agent runs it.</em></h1>
-  <p class="lede">Tokengrid is the <b>decision plane for LLM inference</b>. It measures your fleet, decides what runs where, and drives llm-d, Kueue, Dynamo and your gateway to do it. <b>You state the goal. The agent plans, changes one thing, checks the result, and decides the next. Requests never pass through it.</b></p>
-  <div class="cta"><a class="btn primary" href="#start">Get your commands →</a><a class="btn" href="#how">See how it works</a></div>
-
-  <div class="stage" id="stage" aria-label="Replay of a recorded agent cycle on the lab fleet">
-    <div class="stagebar"><s></s><s></s><s></s><span>tokengrid operate "…" --approve</span><em>recorded, not simulated</em></div>
-    <div class="stagegrid">
-      <div class="fleetside">
-        <div class="goal"><span>Goal, in plain words</span><p id="goal"></p></div>
-        <div class="phase" id="phase"></div>
-        <div id="fleet"></div>
-        <div class="tally" id="tally"></div>
-      </div>
-      <div class="termside" id="term" aria-live="off"></div>
-    </div>
-    <div class="stagefoot"><span id="stagenote"></span><button id="replay">↻ replay</button></div>
-  </div>
-
-  <div class="marq"><p>Drives what you already run</p>
-    <div class="logos"><span>llm-d</span><span>Kueue</span><span>NVIDIA Dynamo</span><span>LiteLLM</span><span>vLLM</span><span>Prometheus</span><span>OpenTelemetry</span><span>MCP</span></div></div>
+<header class="nav"><div class="wrap">
+  <a class="brand" href="./"><i aria-hidden="true"><b></b><b></b><b class="s"></b><b></b><b class="s"></b><b class="b"></b><b class="s"></b><b class="s"></b><b class="c"></b></i>tokengrid</a>
+  <nav>
+    <a class="opt" href="#how">How it works</a><a class="opt" href="#features">Features</a><a class="opt" href="#real">What is real</a><a href="architecture.html">Architecture</a><a href="docs.html">Docs</a><a href="https://github.com/dshakes/tokengrid">GitHub</a>
+  </nav>
+  <button class="icon-btn" id="theme" aria-label="Switch between light and dark">◐</button>
+  <a class="btn small" href="#start">Start</a>
 </div></header>
 
-<section style="padding-top:60px"><div class="wrap rv"><div class="stats" id="stats"></div></div></section>
+<main>
+<section class="hero"><div class="wrap"><div class="slab">
+  <div class="top">
+    <div style="display:grid;gap:22px">
+      <p class="eyebrow">Open source · Apache-2.0 · Rust</p>
+      <h1>Give your GPU fleet a goal.</h1>
+      <p class="lede">An agent that resizes, sleeps and moves your models through llm-d, Kueue, Dynamo and your gateway. One verified change at a time. Never in the request path.</p>
+      <div class="cta"><a class="btn" href="#start">Start in five minutes</a><a class="btn ghost" href="docs.html">Read the docs</a><a class="btn ghost" href="https://github.com/dshakes/tokengrid">GitHub</a></div>
+    </div>
+    <div class="facts" id="hero-facts"></div>
+  </div>
+  <div class="board" aria-label="A recorded run of the operator agent, step by step">
+    <div class="log">
+      <p class="goal"><small>The goal it was given</small><span id="goal"></span></p>
+      <ol class="beats" id="beats"></ol>
+      <div class="controls">
+        <button id="prev" aria-label="Previous step">←</button>
+        <button id="play" class="play">Replay</button>
+        <button id="next" aria-label="Next step">→</button>
+        <input type="range" id="scrub" min="0" value="0" aria-label="Step through the run">
+      </div>
+    </div>
+    <div class="fleet">
+      <div class="legend"><span><i class="serving"></i>serving</span><span><i class="batch"></i>batch</span><span><i></i>idle</span><span><i class="asleep"></i>asleep</span></div>
+      <div class="rack" id="rack-a"><span>A100<br>× 4</span></div>
+      <div class="rack" id="rack-l"><span>L40S<br>× 4</span></div>
+      <div class="meters">
+        <div class="meter"><b class="num" id="m-p95">–</b><span>p95 first token, target 1.0 s</span><div class="bar"><i id="m-p95bar" style="width:0"></i></div></div>
+        <div class="meter"><b class="num" id="m-batch">0</b><span>A100s given to batch</span></div>
+        <div class="meter"><b class="num" id="m-chg">0</b><span>changes, all verified</span></div>
+      </div>
+      <p class="verdict" id="verdict"></p>
+    </div>
+  </div>
+  <p class="note" id="rec"></p>
+</div></div></section>
+
+<section id="waste"><div class="wrap split">
+  <div class="head" style="margin:0">
+    <p class="eyebrow">Observe</p>
+    <h2>Where the reserved hours went.</h2>
+    <p class="lede">One read-only command. Pick a slice.</p>
+    <div class="codebox"><pre><span class="c"># where the GPU-hours go</span>
+tokengrid prom --url $PROM --hours 24</pre></div>
+  </div>
+  <div class="card" style="padding:26px">
+    <p class="eyebrow" id="waste-title" style="margin-bottom:16px"></p>
+    <div class="stack" id="stack"></div>
+    <div class="keys" id="keys"></div>
+  </div>
+</div></section>
 
 <section id="how"><div class="wrap">
-  <div class="rv"><div class="kick">How it works</div>
-  <h2>It decides. <span>Your stack serves.</span></h2>
-  <p class="sub">Scroll. Each step lights up where Tokengrid reads or writes, with the command and what it printed in the lab.</p></div>
-  <div class="scrolly">
-    <div class="sticky"><div class="dia"><svg id="dia" viewBox="0 0 1120 500" role="group" aria-label="Architecture diagram"></svg></div></div>
-    <div id="steps"></div>
+  <div class="head">
+    <p class="eyebrow">How it works</p>
+    <h2>Beside your stack, not in it.</h2>
+    <p class="lede">Pick a system: what it reads, what it writes, what happened in the lab.</p>
+  </div>
+  <div class="wire">
+    <div class="tabs" role="tablist" id="wire-tabs"></div>
+    <div class="card stage">
+      <svg viewBox="0 0 860 346" role="img" aria-label="Tokengrid above your serving stack: apps, gateway, router, model servers and batch queue">
+        <rect class="tg" x="20" y="16" width="820" height="74" rx="16"/>
+        <text class="tgt" x="44" y="48" font-size="19" font-weight="700" style="font-family:var(--display)">tokengrid</text>
+        <text class="m" x="44" y="70" style="fill:var(--paper);opacity:.7">observe → measure → decide → act, one verified change at a time</text>
+        <g id="wire-lines"></g>
+        <text class="m" x="20" y="196">YOUR STACK, UNCHANGED</text>
+        <g id="wire-boxes"></g>
+        <path class="ln" d="M150 252H186M330 252H366M510 252H546" />
+        <path class="ln" d="M85 292V318H621V292" stroke-dasharray="3 6"/>
+        <text class="m" x="353" y="338" text-anchor="middle">requests: apps to model servers, never through Tokengrid</text>
+        <circle class="req" r="5"><animateMotion dur="4.5s" repeatCount="indefinite" path="M85 292V318H621V292"/></circle>
+        <circle class="req" r="5"><animateMotion dur="4.5s" begin="1.5s" repeatCount="indefinite" path="M85 292V318H621V292"/></circle>
+        <circle class="req" r="5"><animateMotion dur="4.5s" begin="3s" repeatCount="indefinite" path="M85 292V318H621V292"/></circle>
+      </svg>
+      <div class="detail" id="wire-detail"></div>
+    </div>
   </div>
 </div></section>
 
-<section id="agent"><div class="wrap">
-  <div class="rv"><div class="kick">The agent</div>
-  <h2>It acts. <span>Only through the gate.</span></h2>
-  <p class="sub">Give it a goal in plain words. Claude reads the fleet, its own history and live latency, plans, and makes one change at a time. Every change must come from a plan that replay shows is no worse than today, or a range you allowed, is verified against your latency target, and rolls back on a miss. After a rollback it gets no more changes.</p></div>
-  <div class="duo">
-    <div class="card rv" id="chat"></div>
-    <div class="card glow rv" id="proposal"></div>
+<section id="features"><div class="wrap">
+  <div class="head">
+    <p class="eyebrow">What it does</p>
+    <h2>Pick one. Every number is from a lab run.</h2>
   </div>
-</div></section>
-
-<section id="drives"><div class="wrap">
-  <div class="rv"><div class="kick">What it drives</div>
-  <h2>One loop. <span>Every lever you already have.</span></h2>
-  <p class="sub">Adapters, not replacements. Each tile shows a change Tokengrid made in the lab, and the system it made it through.</p></div>
-  <div class="bento" id="bento"></div>
-</div></section>
-
-<section id="proof"><div class="wrap">
-  <div class="rv"><div class="kick">Grounded</div>
-  <h2>The lab caught us out. <span>Twice.</span></h2>
-  <p class="sub">Recording this page meant running the agent for real. The first runs failed in two ways no unit test had. Both are fixed, with tests, and the story stays on the page.</p></div>
-  <div class="found">
-    <div class="card rv"><span class="badge">Found live</span><h3>It slept a model five minutes before its burst.</h3><p>The forecast was reading data six minutes old, so a burst due "soon" looked already past. Five requests in the lab went unserved.</p><p style="color:var(--text)"><span class="badge ok" style="margin:14px 8px 0 0">Fixed</span>Query windows align to steps, and the forecast covers the step its data lags the clock.</p></div>
-    <div class="card rv"><span class="badge">Found live</span><h3>Then nothing woke it.</h3><p>GPU metrics still showed the sleeping model holding its GPU for a step or two, so the planner saw nothing to wake.</p><p style="color:var(--text)"><span class="badge ok" style="margin:14px 8px 0 0">Fixed</span>The planner asks the cluster, not the metrics. The next cycle woke it, and it served its next burst: <span id="served">5 of 5</span> requests.</p></div>
-  </div>
-  <div class="rules rv">
-    <div class="rule"><i>01</i><b>Never in the request path</b><span>If Tokengrid stops, the last plan keeps serving.</span></div>
-    <div class="rule"><i>02</i><b>The agent acts through a gate</b><span>Only backtested plans or ranges you allowed. Dry run until you approve.</span></div>
-    <div class="rule"><i>03</i><b>One change, then verify</b><span>A missed latency target rolls back and stops.</span></div>
-    <div class="rule"><i>04</i><b>Everything is on the record</b><span>A hash-chained journal and OpenTelemetry traces.</span></div>
+  <div class="wire xp">
+    <div class="tabs" id="xp-tabs" role="tablist"></div>
+    <div class="card stage" id="xp-stage"></div>
   </div>
 </div></section>
 
 <section id="start"><div class="wrap">
-  <div class="rv"><div class="kick">Start</div>
-  <h2>Your commands, <span>for your cluster.</span></h2>
-  <p class="sub">Fill in what you have. Nothing leaves this page, and nothing changes a cluster until a command says <code>--approve</code>.</p></div>
-  <div class="kiosk rv">
-    <div class="card">
-      <div class="field"><label class="lab" for="k-prom">Prometheus URL</label><input type="text" id="k-prom" value="http://prometheus:9090"></div>
-      <div class="field"><label class="lab" for="k-ns">Namespace of your model servers</label><input type="text" id="k-ns" value="models"></div>
-      <label class="sw"><input type="checkbox" id="k-agent" checked> Let the agent run it</label>
-      <label class="sw"><input type="checkbox" id="k-kueue"> I run Kueue for batch</label>
-      <label class="sw"><input type="checkbox" id="k-gw"> I run a LiteLLM gateway</label>
-      <label class="sw"><input type="checkbox" id="k-lab"> No cluster: give me the lab</label>
-    </div>
-    <div class="term"><div class="stagebar"><s></s><s></s><s></s><span>your terminal</span></div><div class="body" id="cmds"></div></div>
+  <div class="head">
+    <p class="eyebrow">Start</p>
+    <h2>Start. Nothing changes until you approve.</h2>
+    
   </div>
+  <div class="paths" role="tablist" id="paths"></div>
+  <div class="steps" id="steps"></div>
+  <p style="margin-top:22px"><a class="btn ghost" href="docs.html">All commands and options in the docs</a></p>
 </div></section>
 
-<section id="status" style="padding-top:20px"><div class="wrap rv">
-  <div class="kick">Status</div>
-  <h2>Pre-alpha, <span>and honest about it.</span></h2>
-  <p class="sub">Everything here ran end to end on a local cluster with simulated GPUs: real llm-d, Kueue and LiteLLM, real control loop, configured latencies. Nothing has run on real GPUs yet.</p>
-  <div class="card" style="padding:6px 12px;overflow-x:auto"><table id="stat"></table></div>
+<section id="real"><div class="wrap">
+  <div class="head">
+    <p class="eyebrow">What is real today</p>
+    <h2>What is real today.</h2>
+    <p class="lede">Pre-alpha. "Lab" means local clusters with simulated GPUs. Nothing has run on real GPUs.</p>
+  </div>
+  <div class="card tablewrap" style="margin-bottom:28px"><table id="status"></table></div>
+  <h3 style="margin-bottom:14px">What running it for real caught</h3>
+  <div class="caught" id="caught"></div>
 </div></section>
+</main>
 
-<div class="final"><div class="wrap rv">
-  <h2>Stop guessing what your fleet can do.</h2>
-  <p class="lede">Read-only until you say otherwise. Ten minutes to the first report.</p>
-  <div class="cta"><a class="btn primary" href="https://github.com/dshakes/tokengrid">Star on GitHub</a><a class="btn" href="https://github.com/dshakes/tokengrid#try-it-no-gpus-needed">Run the lab</a></div>
-</div></div>
-
-<footer><div class="wrap">Apache-2.0 · <a href="https://github.com/dshakes/tokengrid">github.com/dshakes/tokengrid</a> · <a href="https://github.com/dshakes/tokengrid/blob/main/docs/DESIGN.md">Design notes</a> · <span id="rec"></span></div></footer>
+<footer><div class="wrap">
+  <span>Tokengrid · Apache-2.0</span>
+  <a href="docs.html">Docs</a><a href="https://github.com/dshakes/tokengrid">GitHub</a><a href="https://github.com/dshakes/tokengrid/blob/main/docs/DESIGN.md">Design</a><a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0002-the-agent-acts-through-a-gate.md">Why the agent may write</a>
+  <span style="margin-left:auto">Built on llm-d, Kueue, NVIDIA Dynamo, LiteLLM, inference-perf</span>
+</div></footer>
 
 <script src="data/run.js"></script>
+<script src="site.js"></script>
 <script>
-"use strict";
-const T = window.TG || {};
-const $ = (s, r = document) => r.querySelector(s);
-const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const short = m => String(m).replace(/^lab\//, "");
-const gpuShort = t => /A100/.test(t) ? "A100" : /L40S/.test(t) ? "L40S" : t;
-const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
-if (!still) document.documentElement.classList.add("js");
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-// Model text is data: escape first, then allow only code, bold and bullets.
-const md = s => { let out = "", list = false;
-  for (const raw of String(s || "").split("\n")) { const l = esc(raw).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
-    if (/^\s*[-*] /.test(raw)) { if (!list) { out += "<ul>"; list = true; } out += "<li>" + l.replace(/^\s*[-*] /, "") + "</li>"; }
-    else { if (list) { out += "</ul>"; list = false; } if (l.trim()) out += "<p>" + l + "</p>"; } }
-  return out + (list ? "</ul>" : ""); };
-const code = (text, label, out) => `<div class="code${out ? " out" : ""}">${label ? `<label>${esc(label)}</label>` : ""}${out ? "" : '<button class="cp" data-copy>copy</button>'}<pre>${esc(text)}</pre></div>`;
-document.addEventListener("click", e => { const b = e.target.closest("[data-copy]"); if (!b || !navigator.clipboard) return;
-  navigator.clipboard.writeText(b.parentElement.querySelector("pre").textContent).then(() => { b.textContent = "copied"; setTimeout(() => b.textContent = "copy", 1200); }); });
-const events = run => ((run && run.events) || []).filter(e => e.event !== "proposed");
-const verified = run => events(run).filter(e => e.event === "verified").map(e => e.step);
-const evLines = run => events(run).map(e => `${e.event.padEnd(9)} ${e.step.target}  ${e.step.from} → ${e.step.to}`).join("\n");
-const agentEntry = ((T.journal || []).map(j => j.entry).find(e => e.agent && e.agent.proposal) || {}).agent;
-const P = agentEntry && agentEntry.proposal;
-const firstSentences = (s, n) => String(s || "").split(/(?<=\.)\s+/).slice(0, n).join(" ");
+const TG = window.TG || {}, $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const md = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+const pct = (x) => Math.round(100 * x) + "%";
 
-// reveal on scroll
-const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } }), { threshold: 0, rootMargin: "0px 0px -8% 0px" });
-const watch = () => document.querySelectorAll(".rv:not(.in)").forEach(el => io.observe(el));
-
-// ---- Hero: the operator agent's recorded run, replayed line by line
-const OP = T.operate && T.operate.operate;
-(function stage() {
-  const adv = T.advice;
-  if (!adv || !OP || !OP.transcript.length) { $("#stage").style.display = "none"; return; }
-  const base = adv.changes.map(c => ({ model: short(c.model), type: c.gpu_type, n: c.current, idle: c.peak_tokens_per_sec <= 0, dep: (c.pods[0] || "").split("-").slice(0, -2).join("-") }));
-  let st, changed;
-  const reset = () => { st = { groups: base.map(g => ({ ...g })), batch: {} }; changed = null; };
-  const applyStep = s => { const q = s.target.match(/^clusterqueue\/[^/]+\/(.+)$/);
-    if (q) { st.batch[q[1]] = s.to; changed = "batch"; } else { const g = st.groups.find(g => g.dep === s.target); if (g) { g.n = s.to; changed = g.model; } } };
-  const tiles = type => { const out = [];
-    for (const g of st.groups.filter(g => g.type === type)) for (let k = 0; k < g.n; k++) out.push([g.idle ? "cold" : "serving", g.model]);
-    const fl = Object.keys(st.batch).find(f => gpuShort(type).toLowerCase() === f.toLowerCase()); let b = fl ? st.batch[fl] : 0;
-    while (out.length < adv.gpus[type]) out.push(b-- > 0 ? ["batch", "batch"] : ["free", "free"]); return out; };
-  const drawFleet = flash => { let h = "", n = { serving: 0, cold: 0, batch: 0, free: 0 };
-    for (const type of Object.keys(adv.gpus)) { const ts = tiles(type);
-      h += `<div class="rowlab"><span>${esc(gpuShort(type))}</span><span>${ts.length} GPUs</span></div><div class="gpus">` + ts.map(([k, m]) => { n[k]++;
-        return `<div class="gpu ${k}${flash && (flash === m || (flash === "batch" && k === "batch")) ? " flash" : ""}"><b>${esc(m)}</b><span>${{ serving: "serving", cold: "held, idle", batch: "batch work", free: "\u00a0" }[k]}</span></div>`; }).join("") + "</div>"; }
-    $("#fleet").innerHTML = h;
-    $("#tally").innerHTML = `<span><b>${n.serving}</b>serving</span><span><b style="color:var(--warn)">${n.cold}</b>held idle</span><span><b style="color:var(--acc2)">${n.batch}</b>to batch</span><span><b>${n.free}</b>free</span>`; };
-  const phases = ["Read", "Plan", "Act", "Verify", "Report"];
-  const setPhase = i => $("#phase").innerHTML = phases.map((p, j) => `<span class="${j === i ? "on" : j < i ? "done" : ""}">${p}</span>`).join("");
-  const term = $("#term"); let token = 0;
-  const line = (cls, html) => { const d = document.createElement("div"); d.className = cls; d.innerHTML = html; term.querySelector(".cur")?.remove(); term.appendChild(d); term.insertAdjacentHTML("beforeend", '<span class="cur"></span>'); term.scrollTop = term.scrollHeight; return d; };
-  const type = async (cls, text, my) => { const d = line(cls, ""); if (still) { d.textContent = text; return; }
-    for (let i = 0; i <= text.length; i += 4) { if (my !== token) return; d.textContent = text.slice(0, i); term.scrollTop = term.scrollHeight; await sleep(16); } d.textContent = text; };
-  const plain = t => String(t).replace(/[`*]/g, "");
-  const brief = (tool, input) => tool === "apply_change" ? `${input.target} → ${input.to}` : tool === "read_target" ? input.target : input && input.headroom != null ? `headroom ${Math.round(input.headroom * 100)}%` : "";
-  $("#goal").textContent = OP.goal;
-  async function play() { const my = ++token, w = async ms => { if (!still) await sleep(ms); return my === token; };
-    reset(); term.innerHTML = ""; drawFleet(); setPhase(0); let k = 0, last = null;
-    for (const e of OP.transcript) {
-      if (e.kind === "say") { await type("t-say", plain(e.text), my); if (!await w(350)) return; }
-      else if (e.kind === "call") { last = e; if (e.tool === "plan_changes") setPhase(1); if (e.tool === "apply_change") setPhase(2); if (e.tool === "finish") setPhase(4);
-        if (e.tool !== "finish") line("", `<span class="t-mute">→</span> <span class="chip">${esc(e.tool)}</span><span class="t-mute">${esc(brief(e.tool, e.input))}</span>`); if (!await w(260)) return; }
-      else if (last && last.tool === "apply_change") { const c = OP.changes[k++];
-        if (e.ok && c && c.outcome === "verified") { applyStep(c.step); drawFleet(changed); setPhase(3); line("t-ok", `✓ applied and verified · latency target held`); if (!await w(1300)) return; drawFleet(); }
-        else { line("t-warn", `✗ ${esc(e.output.slice(0, 110))}`); if (!await w(900)) return; } }
-      else if (last && last.tool === "plan_changes" && e.ok) { try { for (const s of JSON.parse(e.output)) line("t-blue", `  ${esc(s.target)}  ${s.from} → ${s.to}`); } catch { line("t-blue", "  plan ready"); } if (!await w(500)) return; }
-      else if (last && last.tool === "get_latency" && e.ok) { try { const l = JSON.parse(e.output); line("t-mute", `  p95 first token ${(+l.p95_first_token_seconds).toFixed(2)} s · target ${l.target_seconds} s`); } catch {} if (!await w(250)) return; }
-      else if (!e.ok) { line("t-warn", `✗ ${esc(e.output.slice(0, 110))}`); if (!await w(600)) return; } }
-    setPhase(5);
-    line("t-ok", `${OP.finish && OP.finish.goal_met ? "goal met" : "finished"} · ${OP.changes.filter(c => c.outcome === "verified").length} changes verified · ${OP.turns} turns · ${OP.tokens_used.toLocaleString()} tokens`);
-    if (!still) { await sleep(10000); if (my === token) play(); } }
-  $("#replay").onclick = play;
-  $("#stagenote").textContent = `recorded ${T.recorded || ""} · kind cluster, simulated GPUs, real llm-d, Kueue and LiteLLM · the agent's words and tool calls, as recorded`;
-  play();
+/* ---------- The board: the recorded operator run ---------- */
+(function board() {
+  const op = TG.operate && TG.operate.operate;
+  if (!op) return;
+  $("goal").textContent = op.goal;
+  const beats = [], t = op.transcript;
+  const brief = (tool, out) => {
+    try {
+      const j = JSON.parse(out);
+      if (tool === "get_latency") return `p95 ${j.p95_first_token_seconds.toFixed(2)} s, ${pct(j.share_inside_target)} inside ${j.target_seconds} s`;
+      if (tool === "get_fleet_report") return `${j.gpu_hours.toFixed(1)} GPU-hours read, ${pct(j.hours.working / j.gpu_hours)} working`;
+      if (tool === "replay_proposal") return `${j.regressions} regressions against history`;
+      if (tool === "plan_changes") return `${j.length} changes the gate will allow`;
+      if (tool === "get_replica_advice") return `${j.gpus_freed} GPUs could be freed`;
+      if (tool === "get_history") return j.length ? `${j.length} earlier runs` : "no earlier runs";
+      if (tool === "read_target") return `is ${j}`;
+    } catch (e) { /* not JSON: use the text */ }
+    return out.length > 70 ? out.slice(0, 70) + "…" : out;
+  };
+  for (let i = 0; i < t.length; i++) {
+    const e = t[i];
+    if (e.kind === "say") beats.push({ kind: "say", text: e.text });
+    if (e.kind !== "call") continue;
+    const r = t[i + 1] && t[i + 1].kind === "result" ? t[i + 1] : { ok: true, output: "" };
+    if (e.tool === "apply_change") {
+      const c = op.changes.find((c) => c.step.target === e.input.target && c.step.to === e.input.to) || { step: { from: "?" }, outcome: r.ok ? "verified" : "refused" };
+      beats.push({ kind: "change", target: e.input.target, from: c.step.from, to: e.input.to, reason: e.input.reason, outcome: c.outcome });
+    } else if (e.tool === "finish") beats.push({ kind: "finish", text: e.input.summary });
+    else {
+      const arg = e.input.target || (e.input.headroom != null ? `headroom ${e.input.headroom}` : "");
+      const b = { kind: "tool", tool: e.tool, arg, out: brief(e.tool, r.output) };
+      if (e.tool === "get_latency") { try { b.p95 = JSON.parse(r.output).p95_first_token_seconds; } catch (x) { /* keep the last */ } }
+      beats.push(b);
+    }
+  }
+  const first = (target, fallback) => { const c = op.changes.find((c) => c.step.target === target); return c ? c.step.from : fallback; };
+  const start = { hot: first("hot", 3), "tail-b": first("tail-b", 1), quota: first("clusterqueue/batch/a100", 0) };
+  const stateAt = (n) => {
+    const s = { ...start, p95: null, done: 0, last: null };
+    beats.slice(0, n + 1).forEach((b, i) => {
+      if (b.p95 != null) s.p95 = b.p95;
+      if (b.kind === "change" && b.outcome === "verified") {
+        s.done++;
+        if (b.target === "hot") s.hot = b.to; else if (b.target === "tail-b") s["tail-b"] = b.to; else s.quota = b.to;
+        if (i === n) s.last = b.target;
+      }
+    });
+    return s;
+  };
+  const tile = (cls, name, sub, changed) => `<div class="gpu ${cls}${changed ? " changed" : ""}">${name}<small>${sub}</small></div>`;
+  const drawFleet = (s) => {
+    let a = "";
+    for (let i = 0; i < 3; i++) a += i < s.hot ? tile("serving", "hot", "llm-d pool") : "FREE";
+    a += s["tail-b"] ? tile("serving", "tail-b", "no traffic") : "FREE";
+    let give = s.quota, slept = !s["tail-b"];
+    a = a.replace(/FREE/g, () => (give-- > 0 ? tile("batch", "batch", "Kueue", s.last === "clusterqueue/batch/a100") : slept && s.hot === 3 ? tile("asleep", "tail-b", "asleep", s.last === "tail-b") : tile("", "idle", "freed", s.last === "hot" || s.last === "tail-b")));
+    $("rack-a").innerHTML = "<span>A100<br>× 4</span>" + a;
+    $("rack-l").innerHTML = "<span>L40S<br>× 4</span>" + tile("serving", "mid", "1 client") + tile("serving", "tail-a", "bursts") + tile("batch", "batch", "Kueue") + tile("batch", "batch", "Kueue");
+    $("m-p95").textContent = s.p95 == null ? "–" : s.p95.toFixed(2) + " s";
+    $("m-p95bar").style.width = s.p95 == null ? "0" : Math.min(100, 100 * s.p95) + "%";
+    $("m-batch").textContent = s.quota;
+    $("m-chg").textContent = s.done;
+  };
+  const list = $("beats"), scrub = $("scrub");
+  list.innerHTML = beats.map((b, i) => {
+    const n = String(i + 1).padStart(2, "0");
+    if (b.kind === "say") return `<li data-i="${i}"><b>${n}</b><span>${md(b.text)}</span></li>`;
+    if (b.kind === "tool") return `<li data-i="${i}"><b>${n}</b><span class="tool">${esc(b.tool)}${b.arg ? `(${esc(b.arg)})` : "()"} <em>→ ${esc(b.out)}</em></span></li>`;
+    if (b.kind === "change") return `<li data-i="${i}"><b>${n}</b><span><span class="change">${esc(b.target)} ${b.from} → ${b.to} <span class="${b.outcome === "verified" ? "" : "bad"}">${esc(b.outcome.replace("_", " "))}</span></span><br>${md(b.reason)}</span></li>`;
+    return `<li data-i="${i}"><b>${n}</b><span><b style="color:var(--ink)">Report.</b> ${md(b.text)}</span></li>`;
+  }).join("");
+  scrub.max = beats.length - 1;
+  let at = beats.length - 1, timer = null;
+  const show = (n, scroll = true) => {
+    at = Math.max(0, Math.min(beats.length - 1, n));
+    scrub.value = at;
+    [...list.children].forEach((li, i) => { li.className = i === at ? "on" : i > at ? "later" : ""; });
+    if (scroll) { const li = list.children[at]; list.scrollTop = li.offsetTop - list.offsetTop - list.clientHeight / 2 + li.clientHeight / 2; }
+    const s = stateAt(at), f = op.finish;
+    drawFleet(s);
+    $("verdict").innerHTML = at === beats.length - 1 && f
+      ? `<b>${f.goal_met ? "Goal met." : "Goal not met."}</b> It named ${f.risks.length} risks and ${f.measure_next.length} thing to measure next, then stopped: ${op.turns} model turns, ${op.tokens_used.toLocaleString("en")} tokens.`
+      : `Step ${at + 1} of ${beats.length}. ${s.done} of ${op.changes.length} changes made so far.`;
+  };
+  const stop = () => { clearInterval(timer); timer = null; $("play").textContent = at >= beats.length - 1 ? "Replay" : "Play"; };
+  $("play").onclick = () => {
+    if (timer) return stop();
+    if (at >= beats.length - 1) show(0);
+    $("play").textContent = "Pause";
+    timer = setInterval(() => { if (at >= beats.length - 1) return stop(); show(at + 1); }, 1500);
+  };
+  $("prev").onclick = () => { stop(); show(at - 1); };
+  $("next").onclick = () => { stop(); show(at + 1); };
+  scrub.oninput = () => { stop(); show(+scrub.value); };
+  list.onclick = (e) => { const li = e.target.closest("li"); if (li) { stop(); show(+li.dataset.i, false); } };
+  show(at);
+  const end = stateAt(beats.length - 1);
+  $("hero-facts").innerHTML = [[`${op.changes.filter((c) => c.outcome === "verified").length} of ${op.changes.length}`, "changes verified against the latency target"], [end.quota, "A100s freed and handed to batch"],
+    [end.p95 == null ? "–" : end.p95.toFixed(2) + " s", "p95 first token afterwards, target 1.0 s"], ["0", "requests that pass through Tokengrid"]].map(([b, t]) => `<div><b class="num">${b}</b><span>${t}</span></div>`).join("");
+  $("rec").textContent = `Recorded ${TG.recorded || ""} against the lab cluster (simulated GPUs). The agent's words and tool calls are as it produced them; tool results are shortened.`;
 })();
 
-// ---- Stats
-(function stats() {
-  const r = T.report, held = r ? Math.round(100 * ((r.hours.unallocated || 0) + (r.hours.cold_model || 0)) / r.gpu_hours) : null;
-  const done = OP ? OP.changes.filter(c => c.outcome === "verified") : [];
-  const freed = done.filter(c => /^clusterqueue/.test(c.step.target)).reduce((a, c) => a + c.step.to - c.step.from, 0);
-  const items = [[0, "", "requests proxied", "it sits beside the request path, never in it"]];
-  if (held != null) items.push([held, "%", "of GPU-hours held, serving nothing", `${r.gpu_hours.toFixed(1)} GPU-hours observed in the lab`]);
-  if (done.length) items.push([freed, "", "GPUs handed to batch by the agent", `${done.length} changes, each verified against the latency target`]);
-  if (OP) items.push([OP.tokens_used, "", "tokens for the agent's whole run", `${OP.turns} model turns, under a hard cap`]);
-  $("#stats").innerHTML = items.map(([v, u, l, n]) => `<div class="stat"><b data-to="${v}" data-u="${u}">${still ? v.toLocaleString() + u : "0" + u}</b><p>${l}</p><small>${esc(n)}</small></div>`).join("");
-  if (still) return;
-  const cio = new IntersectionObserver(es => es.forEach(e => { if (!e.isIntersecting) return; cio.disconnect();
-    document.querySelectorAll("#stats b").forEach(b => { const to = +b.dataset.to, t0 = performance.now();
-      const tick = t => { const k = Math.min(1, (t - t0) / 1300), v = Math.round(to * (1 - Math.pow(1 - k, 3))); b.textContent = v.toLocaleString() + b.dataset.u; if (k < 1) requestAnimationFrame(tick); }; requestAnimationFrame(tick); }); }), { threshold: .4 });
-  cio.observe($("#stats"));
+/* ---------- Waste ---------- */
+(function waste() {
+  const r = TG.report; if (!r) return;
+  const rows = [["working", "work", "Working", "serving inside the latency target"], ["spare_replica", "spare", "Spare replica", "more replicas than demand needs"],
+    ["cold_model", "cold", "Cold model", "a model that got no traffic"], ["unallocated", "", "Unallocated", "no workload on the GPU"], ["light_load", "", "Light load", "under 30% of its own busy level"]];
+  const sw = { work: "background:var(--blue);border-color:var(--blue)", spare: "background:var(--coral);border-color:var(--coral)", cold: "background:repeating-linear-gradient(135deg,var(--idle) 0 3px,var(--mute) 3px 4px)" };
+  $("waste-title").textContent = `${r.gpu_hours.toFixed(1)} reserved GPU-hours in the lab`;
+  $("stack").innerHTML = rows.filter(([k]) => r.hours[k] / r.gpu_hours > .02).map(([k, c]) => `<div class="${c}" data-k="${k}" style="flex:${r.hours[k]}" title="${k}">${pct(r.hours[k] / r.gpu_hours)}</div>`).join("");
+  $("keys").innerHTML = rows.map(([k, c, name, what]) => `<div data-k="${k}"><i style="${sw[c] || ""}"></i><span><b style="font-family:var(--body)">${name}</b> <span style="color:var(--mute)">${what}</span></span><b class="num">${r.hours[k].toFixed(1)} h</b></div>`).join("");
+  let cur = null;
+  const sel = (e) => {
+    const t = e.target.closest("[data-k]"); if (!t) return;
+    cur = cur === t.dataset.k ? null : t.dataset.k;
+    $("stack").classList.toggle("pick", cur != null);
+    document.querySelectorAll("#stack [data-k], #keys [data-k]").forEach((n) => n.classList.toggle("sel", n.dataset.k === cur));
+  };
+  $("stack").onclick = sel; $("keys").onclick = sel;
 })();
 
-// ---- How it works: sticky diagram, scrolling steps
-(function how() {
-  const svg = $("#dia"), V = n => `var(--${n})`;
-  const node = (id, x, y, w, h, title, sub, big) => `<g class="node" data-id="${id}" tabindex="0" role="button" aria-label="${esc(title)}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${V(big ? "panel" : "bg")}" stroke="${V("line2")}" stroke-width="1.4"/>` +
-    `<text x="${big ? x + 16 : x + w / 2}" y="${y + (big ? 36 : sub ? 29 : h / 2 + 6)}" font-size="${big ? 21 : 17}" font-weight="700" fill="${V("text")}" ${big ? "" : 'text-anchor="middle"'}>${title}</text>` +
-    (sub || []).map((s, i) => `<text x="${big ? x + 16 : x + w / 2}" y="${y + (big ? 60 : 50) + i * 19}" font-size="14" fill="${V("mute")}" ${big ? "" : 'text-anchor="middle"'}>${s}</text>`).join("") + "</g>";
-  const arrow = (d, c, dash) => `<path d="${d}" fill="none" stroke="${V(c)}" stroke-width="1.6" ${dash ? 'stroke-dasharray="5 5"' : ""} marker-end="url(#m-${c})"/>`;
-  const mark = c => `<marker id="m-${c}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="${V(c)}"/></marker>`;
-  const lab = (x, y, s, c = "dim", a = "start") => `<text x="${x}" y="${y}" font-size="13" fill="${V(c)}" text-anchor="${a}" style="font-family:var(--mono);letter-spacing:.5px">${s}</text>`;
-  let h = `<defs>${mark("dim")}${mark("acc")}</defs>` + lab(40, 36, "TOKENGRID · DECIDES", "acc");
-  h += node("agent", 570, 10, 495, 44, "Operator agent: acts only through the gate", null) + arrow("M685 54V68", "dim");
-  [["observe", "Observe", ["Where reserved", "GPU-hours go"]], ["measure", "Measure", ["Capacity per model", "and GPU type"]], ["decide", "Decide", ["Forecast, size,", "backtest"]], ["act", "Act", ["One change: verify", "or roll back"]]].forEach(([id, t, s], i) => {
-    const x = 40 + i * 265; h += node(id, x, 72, 230, 104, t, s, true); if (i < 3) h += arrow(`M${x + 234} 124H${x + 261}`, "dim"); });
-  h += lab(40, 322, "YOUR STACK · SERVES, UNCHANGED");
-  for (const [id, x, w, t, s] of [["apps", 40, 130, "Apps"], ["gateway", 230, 180, "Gateway", ["LiteLLM"]], ["router", 470, 200, "Router", ["llm-d · Dynamo"]], ["servers", 730, 190, "Model servers", ["reserved GPUs"]], ["batch", 980, 100, "Batch", ["Kueue"]]]) h += node(id, x, 338, w, 68, t, s);
-  h += arrow("M174 372H226", "dim", true) + arrow("M414 372H466", "dim", true) + arrow("M674 372H726", "dim", true);
-  h += `<path d="M950 176V250H320M950 250H1030" fill="none" stroke="${V("acc")}" stroke-width="1.6"/>`;
-  for (const [x, s] of [[320, "route weights"], [570, "scorer weights"], [825, "replicas"], [1030, "quota"]]) h += arrow(`M${x} 250V334`, "acc") + lab(x + 9, 284, s, "acc");
-  h += `<path d="M320 410V450M570 410V450" fill="none" stroke="${V("dim")}" stroke-width="1.6"/>` + arrow("M825 410V450H16V124H36", "dim") + lab(40, 474, "metrics, via Prometheus");
-  h += lab(1080, 474, "If Tokengrid stops, the last plan keeps serving.", "text", "end");
-  if (!still) { h += [0, 1.4, 2.8].map(b => `<circle r="4" fill="${V("mute")}"><animateMotion dur="4.2s" begin="${b}s" repeatCount="indefinite" path="M105 372H825"/></circle>`).join("");
-    h += [["M950 176V250H320V334", 0], ["M950 176V250H570V334", 1.2], ["M950 176V250H825V334", 2.4], ["M950 176V250H1030V334", 3.6]].map(([p, b]) => `<circle r="4.5" fill="${V("acc")}"><animateMotion dur="4.8s" begin="${b}s" repeatCount="indefinite" path="${p}"/></circle>`).join(""); }
-  svg.innerHTML = h;
-  const r = T.report;
-  const S = [
-    { id: ["observe"], t: "Observe", d: "Four read-only Prometheus queries sort every reserved GPU-hour into working, light load, spare replica, cold model or unallocated.", cmd: "tokengrid prom --url $PROM --hours 24",
-      out: r && `reserved GPU-hours observed: ${r.gpu_hours.toFixed(1)}\n` + Object.entries(r.hours).map(([k, v]) => `  ${k.padEnd(15)}${v.toFixed(1).padStart(6)} h ${Math.round(100 * v / r.gpu_hours).toString().padStart(3)}%`).join("\n") },
-    { id: ["measure"], t: "Measure", d: "A stepped load test per model and GPU type gives the most tokens per second one GPU serves inside your first-token target. Decisions are sized on that, never on a guess.", cmd: "lab/sweep.sh mid\ntokengrid curve sweep/mid --model lab/mid \\\n  --gpu-type NVIDIA-L40S > curves/mid.json",
-      out: T.advice && T.advice.changes.map(c => `${c.model.padEnd(11)} ${gpuShort(c.gpu_type).padEnd(5)} ${c.capacity_tokens_per_sec ? Math.round(c.capacity_tokens_per_sec) + " tokens/s per GPU" : "not measured yet"}`).join("\n") },
-    { id: ["decide", "agent"], t: "Decide", d: "Code sizes each model on forecast demand and measured capacity, then backtests that policy over history. The agent picks the headroom and says what to measure next; a proposal that would have left demand unserved is refused.", cmd: "tokengrid --advise curves --forecast-mins 30 \\\n  --backtest prom --url $PROM",
-      out: T.backtest && `regressions: ${T.backtest.regressions}\n` + T.backtest.groups.map(g => `${g.model.padEnd(11)} ${String(g.steps).padStart(2)} steps · over now ${g.over_now} · proposed ${g.over_proposed}`).join("\n") },
-    { id: ["act", "servers", "batch"], t: "Act on GPUs", d: "One change at a time: replicas, sleep, wake, and the Kueue quota that hands freed GPUs to batch. After each, wait and check the latency target; roll back and stop on a miss.", cmd: "tokengrid apply advice.json --namespace $NS --prom $PROM \\\n  --batch-quota batch/a100=NVIDIA-A100-SXM4-40GB --approve",
-      out: evLines(T.runAgent) },
-    { id: ["act", "router"], t: "Tune the router", d: "Set an llm-d scorer weight, or tune it: try values under live traffic and keep the one with the lowest p95 time to first token. A tie keeps what you had.", cmd: "tokengrid tune epp/hot-epp/prefix-cache-scorer \\\n  --values 2,6 --namespace $NS --prom $PROM --approve",
-      out: T.tune && `kept ${T.tune.kept} (was ${T.tune.from})\n` + T.tune.trials.map(t => `weight ${t.value}: p95 first token ${(+t.p95_ttft).toFixed(3)} s`).join("\n") },
-    { id: ["act", "gateway"], t: "Route across providers", d: "Split a model's traffic across your GPUs and providers, cheapest first inside each route's limit, and write the weights to your gateway. Same verify, same rollback.", cmd: "tokengrid route routes.json --demand-tpm 2400 \\\n  --gateway gateway --namespace $NS --prom $PROM --approve",
-      out: T.route && T.route.shares.map(s => `${s.name.padEnd(12)} weight ${String(s.weight).padStart(3)}`).join("\n") + `\nhourly cost ${T.route.hourly_cost}` },
+/* ---------- Wiring ---------- */
+(function wire() {
+  const F = TG.facts || {};
+  const boxes = [["apps", 20, 130, "Apps", ""], ["gw", 186, 144, "Gateway", "LiteLLM"], ["router", 366, 144, "Router", "llm-d · Dynamo"], ["servers", 546, 150, "Model servers", "reserved GPUs"], ["batch", 720, 120, "Batch", "Kueue"]];
+  const items = [
+    { box: "servers", name: "Prometheus", sub: "reads only", reads: "GPU use and type from the NVIDIA DCGM exporter; tokens and first-token latency from vLLM.", writes: "Nothing.", cmd: "tokengrid prom --url $PROM --hours 24",
+      lab: TG.report ? `${TG.report.gpu_hours.toFixed(1)} GPU-hours sorted into five buckets; ${Math.round(TG.report.tokens).toLocaleString("en")} tokens counted.` : "" },
+    { box: "servers", name: "Model servers", sub: "replicas, sleep and wake", reads: "Each Deployment's replicas, from the cluster and not from lagging metrics.", writes: "Replicas, one Deployment at a time. Zero is sleep.", cmd: "tokengrid apply advice.json --namespace models --prom $PROM --approve",
+      lab: "hot 3 → 2 and tail-b 1 → 0, each verified against a 1.0 s first-token target." },
+    { box: "router", name: "llm-d router", sub: "scorer weights", reads: "The endpoint picker's plugin configuration.", writes: "One scorer weight, then a restart of the picker.", cmd: "tokengrid tune epp/hot-epp/prefix-cache-scorer --values 2,6 --namespace models --prom $PROM --approve",
+      lab: TG.tune ? `Tried ${TG.tune.trials.map((t) => t.value).join(", ")} under live traffic. p95 was ${TG.tune.trials[0].p95_ttft.toFixed(2)} s for each, so it kept ${TG.tune.kept}: a value must win by 5% to replace the current one.` : "" },
+    { box: "batch", name: "Kueue", sub: "batch quota", reads: "The ClusterQueue's quota for each GPU flavor.", writes: "The quota: raised only after serving has freed the GPUs, lowered before serving takes them back.", cmd: "tokengrid apply advice.json --batch-quota batch/a100=NVIDIA-A100-SXM4-40GB --namespace models --prom $PROM --approve",
+      lab: "A100 quota for batch went 0 → 2 after two A100s were freed." },
+    { box: "router", name: "NVIDIA Dynamo", sub: "service replicas", reads: "A DynamoGraphDeployment, in v1beta1 where the cluster serves it and v1alpha1 otherwise.", writes: "Replicas of one service in the graph. The Dynamo operator does the rest.", cmd: "tokengrid set dgd/mocker/decode=2 --namespace models --prom $PROM --approve",
+      lab: F.dynamo || "" },
+    { box: "gw", name: "LiteLLM gateway", sub: "route weights", reads: "The gateway's route list.", writes: "Integer weights per route: providers, or clusters.", cmd: "tokengrid route routes.json --demand-tpm 2400 --gateway gateway --namespace models --prom $PROM --approve",
+      lab: (TG.route ? `Two providers at different prices: ${TG.route.shares.map((s) => `${s.name} ${s.weight}`).join(", ")}. ` : "") + (F.xcWeights || "") },
   ];
-  $("#steps").innerHTML = S.map((s, i) => `<div class="step" data-i="${i}"><div class="n">0${i + 1}</div><h3>${esc(s.t)}</h3><p>${esc(s.d)}</p>${code(s.cmd, "command")}${s.out ? code(s.out, "printed in the lab", true) : ""}</div>`).join("");
-  const light = i => { svg.querySelectorAll(".node").forEach(g => g.classList.toggle("on", S[i].id.includes(g.dataset.id)));
-    document.querySelectorAll(".step").forEach((el, j) => el.classList.toggle("on", j === i)); };
-  const sio = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) light(+e.target.dataset.i); }), { rootMargin: "-45% 0px -45% 0px" });
-  document.querySelectorAll(".step").forEach(el => sio.observe(el));
-  const jump = id => { const i = S.findIndex(s => s.id.includes(id)); if (i >= 0) document.querySelectorAll(".step")[i].scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" }); };
-  svg.addEventListener("click", e => { const g = e.target.closest(".node"); if (g) jump(g.dataset.id); });
-  svg.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { const g = e.target.closest(".node"); if (g) { e.preventDefault(); jump(g.dataset.id); } } });
-  light(0);
+  const cx = (b) => b[1] + b[2] / 2;
+  $("wire-boxes").innerHTML = boxes.map((b) => `<rect class="bx" id="bx-${b[0]}" x="${b[1]}" y="216" width="${b[2]}" height="72" rx="14"/><text x="${cx(b)}" y="${b[4] ? 248 : 258}" text-anchor="middle" font-size="16" font-weight="600">${b[3]}</text>${b[4] ? `<text class="m" x="${cx(b)}" y="270" text-anchor="middle">${b[4]}</text>` : ""}`).join("");
+  $("wire-lines").innerHTML = boxes.slice(1).map((b) => `<path class="ln" id="ln-${b[0]}" d="M${cx(b)} 90V212"/>`).join("");
+  const tabs = $("wire-tabs");
+  tabs.innerHTML = items.map((it, i) => `<button role="tab" data-i="${i}" aria-selected="false">${it.name}<small>${it.sub}</small></button>`).join("");
+  const pick = (i) => {
+    const it = items[i];
+    [...tabs.children].forEach((b, j) => b.setAttribute("aria-selected", j === i));
+    document.querySelectorAll(".wire .on").forEach((e) => e.classList.remove("on"));
+    $("bx-" + it.box).classList.add("on"); $("ln-" + it.box).classList.add("on");
+    $("wire-detail").innerHTML = `<div><small>Reads</small><span>${it.reads}</span></div><div><small>Writes</small><span>${it.writes}</span></div><div><small>In the lab</small><span>${md(it.lab)}</span></div><div style="grid-column:1/-1"><div class="codebox"><pre>${esc(it.cmd)}</pre></div></div>`;
+    window.addCopy && window.addCopy($("wire-detail"));
+  };
+  tabs.onclick = (e) => { const b = e.target.closest("button"); if (b) pick(+b.dataset.i); };
+  pick(1);
 })();
 
-// ---- The agent
-(function agent() {
-  if (T.ask) $("#chat").innerHTML = `<div class="lab">tokengrid ask</div><div class="bubble q">Which model is wasting the most GPU time, and what would you do about it?</div><div class="bubble a">${md(T.ask.text)}</div><div class="meta">${T.ask.turns} turns · ${T.ask.tokens_used.toLocaleString()} tokens · read-only tools · answer as recorded</div>`;
-  else $("#chat").style.display = "none";
-  const f = OP && OP.finish;
-  if (f) $("#proposal").innerHTML = `<div class="lab">tokengrid operate · its report</div><div class="bubble q" style="max-width:100%">${esc(OP.goal)}</div><div class="prose">${md(f.summary)}</div>` +
-    `<div class="gate">${OP.changes.map(c => `<span>${c.outcome === "verified" ? "✓" : "·"} ${esc(c.step.target.replace("clusterqueue/", ""))} ${c.step.from} → ${c.step.to}</span>`).join("")}</div>` +
-    (f.risks.length ? `<div class="lab" style="margin-top:18px">What it told the engineer to watch</div><ul class="risks">${f.risks.slice(0, 3).map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : "") +
-    `<div class="meta" style="margin-top:12px">${f.goal_met ? "goal met" : "goal not met"} · ${OP.turns} turns · ${OP.tokens_used.toLocaleString()} tokens</div>`;
-  else $("#proposal").style.display = "none";
+/* ---------- Features ---------- */
+(function features() {
+  const a = TG.advice, bt = TG.backtest, F = TG.facts || {}, V = F.viz || {}, J = TG.journal || [], ser = (TG.series || {})["lab/tail-a"] || [];
+  const short = (m) => m.replace("lab/", ""), gpu = (g) => g.replace("NVIDIA-", "").split("-")[0];
+  // Rows that switch between two recorded states.
+  const ba = (rows, unit) => (el) => {
+    const max = Math.max(...rows.flatMap((r) => [r[1], r[2]]), 1);
+    const draw = (k) => {
+      el.querySelector(".rows").innerHTML = rows.map((r) => `<div class="row"><span title="${r[0]}">${r[0]}</span><div class="track"><i class="${r[3] || ""}" style="width:${(r[k] / max) * 100}%"></i></div><b class="num">${r[k]}${unit ? " " + unit : ""}</b></div>`).join("");
+      el.querySelectorAll(".seg button").forEach((b, i) => b.setAttribute("aria-pressed", i === k - 1));
+    };
+    const fixed = rows.every((r) => r[1] === 0); // a measurement has no "before"
+    el.innerHTML = `${fixed ? "" : `<div class="seg"><button>Before</button><button>After</button></div>`}<div class="rows"></div>`;
+    el.querySelectorAll(".seg button").forEach((b, i) => (b.onclick = () => draw(i + 1)));
+    draw(1); requestAnimationFrame(() => setTimeout(() => draw(2), 250));
+  };
+  const gate = (el) => {
+    const draw = (held) => {
+      el.innerHTML = `<div class="seg"><button aria-pressed="${held}">Latency held</button><button aria-pressed="${!held}">Latency missed</button></div>
+        <div class="flow"><span>in the plan, or in a range you allowed</span><i>→</i><span>under the change limit</span><i>→</i><span>apply one</span><i>→</i><span>wait, read p95</span><i>→</i>${held ? `<span class="ok">verified</span><i>→</i><span>agent picks the next</span>` : `<span class="bad">rolled back</span><i>→</i><span class="bad">no more changes this run</span><i>→</i><span>next cycle: dry run</span>`}</div>`;
+      el.querySelectorAll(".seg button").forEach((b, i) => (b.onclick = () => draw(i === 0)));
+    };
+    draw(true);
+  };
+  const forecast = (el) => {
+    el.innerHTML = `<div class="spark">${ser.map(([, v], i) => `<i class="${v > 0 ? "" : "z"}" data-i="${i}" style="height:${v > 0 ? 100 : 5}%"></i>`).join("")}</div><p class="cap" id="fc-cap">lab/tail-a, five-minute steps. Pick a bar.</p>`;
+    el.querySelector(".spark").onclick = (e) => {
+      const i = e.target.dataset.i; if (i == null) return;
+      el.querySelectorAll(".spark i").forEach((b) => b.classList.toggle("sel", b === e.target));
+      const v = ser[i][1], next = ser.slice(+i + 1).findIndex(([, x]) => x > 0);
+      el.querySelector("#fc-cap").innerHTML = v > 0 ? `<b>Burst.</b> ${v.toFixed(1)} tokens/s. The model has to be awake here.` : next >= 0 ? `<b>Quiet.</b> Next burst in ${(next + 1) * 5} minutes.` : `<b>Quiet.</b>`;
+    };
+  };
+  const chain = (el) => {
+    const draw = (k) => {
+      const e = J[k], ev = (e.entry.events || []).filter((x) => x.event === "verified" || x.event === "rolled_back").map((x) => `${x.step.target} ${x.step.from} → ${x.step.to} <b>${x.event}</b>`).join(" · ");
+      el.innerHTML = `<div class="chain">${J.map((j, i) => `${i ? "<i>←</i>" : ""}<button aria-pressed="${i === k}" data-i="${i}">#${j.seq}<br>${j.hash.slice(0, 8)}</button>`).join("")}</div><p class="cap">${ev}<br>hash <b>${e.hash.slice(0, 24)}…</b><br>prev ${e.prev ? `<b>${e.prev.slice(0, 24)}…</b>` : "none: first entry"}</p>`;
+      el.querySelectorAll("button").forEach((b) => (b.onclick = () => draw(+b.dataset.i)));
+    };
+    if (J.length) draw(J.length - 1);
+  };
+  const items = [
+    ["Measure", "capacity curves", "A stepped load test finds the most tokens per second that still meets your first-token target.", "tokengrid curve --model lab/hot --gpu-type NVIDIA-A100 sweep/hot > curves/hot.json",
+      a && ba(a.changes.filter((c) => c.capacity_tokens_per_sec).map((c) => [`${short(c.model)} · ${gpu(c.gpu_type)}`, 0, Math.round(c.capacity_tokens_per_sec)]), "tok/s"), F.measure || "Tokens per second per replica, measured in the lab."],
+    ["Advise", "replicas, replayed first", "Replicas sized to forecast demand. The plan is replayed against real traffic and refused if it serves worse.", "tokengrid --advise curves/ prom --url $PROM > advice.json",
+      a && ba(a.changes.filter((c) => c.proposed != null).map((c) => [short(c.model), c.current, c.proposed]), "replicas"), bt ? `**${bt.groups.length}** model and GPU pairs replayed · **${bt.regressions}** regressions` : ""],
+    ["Gate", "verify or roll back", "The agent proposes. Code decides, one change at a time.", "tokengrid operate \"<goal>\" --allow hot=2..3 --max-changes 3 --approve", gate, F.rollback],
+    ["Forecast", "sleep and wake", "A model with nothing due sleeps and returns its GPU. It is woken before the next burst.", "tokengrid --forecast-mins 15 --season-mins 60 run --interval 60 --approve", ser.length && forecast, F.soak],
+    ["Batch", "Kueue quota", "GPUs that serving frees go to batch, and come back before serving needs them.", "tokengrid apply advice.json --batch-quota batch/a100=NVIDIA-A100-SXM4-40GB --approve",
+      ba([["A100s serving", 4, 2], ["A100s for batch", 0, 2, "sun"]], "GPUs"), "From the recorded agent run."],
+    ["Clusters", "cost per token", "One model, two clusters. All of it goes where a token is cheapest; traffic moves before replicas shrink.", "tokengrid --curves curves/ place --url east=$E --url west=$W --prices prices.json --out plans/",
+      V.xc && ba(V.xc, "req/min"), F.xc],
+    ["Routing", "gateway weights", "Cheapest route first, each up to its limit. A route that fails too often gets nothing.", "tokengrid route routes.json --prom $PROM --approve",
+      V.route && ba(V.route, "req/min"), TG.route ? `Weights ${TG.route.shares.map((s) => `${s.name} **${s.weight}**`).join(", ")}` : ""],
+    ["Dynamo", "service replicas", "Scales one service of a graph. NVIDIA's operator does the rest.", "tokengrid set dgd/mocker/decode=2 --namespace lab --prom $PROM --approve", ba([["decode workers", 1, 2]], ""), F.dynamoShort],
+    ["Journal", "hash chain", "Every proposal and result is appended. Each entry hashes the one before.", "tokengrid journal journal.jsonl", J.length && chain, J.length ? `**${J.length}** entries from the two-cluster run, chain intact` : ""],
+  ].filter((i) => i[4]);
+  const tabs = $("xp-tabs"), stage = $("xp-stage");
+  tabs.innerHTML = items.map(([n, sub], i) => `<button role="tab" data-i="${i}"><span>${n}</span><small>${sub}</small></button>`).join("");
+  const pick = (k) => {
+    const [n, , line, cmd, viz, fact] = items[k];
+    [...tabs.children].forEach((b, i) => b.setAttribute("aria-selected", i === k));
+    stage.innerHTML = `<p>${line}</p><div class="viz"></div>${fact ? `<p class="cap">${md(fact)}</p>` : ""}<pre class="code"><code>${esc(cmd)}</code></pre>`;
+    viz(stage.querySelector(".viz")); window.addCopy(stage);
+  };
+  tabs.onclick = (e) => { const b = e.target.closest("button"); if (b) pick(+b.dataset.i); };
+  pick(+((location.hash.match(/^#x(\d)$/) || [])[1] || 0));
 })();
 
-// ---- What it drives
-(function bento() {
-  const ra = verified(T.runAgent), hot = ra.find(s => s.target === "hot"), q = ra.find(s => /^clusterqueue/.test(s.target)), slept = ra.find(s => s.to === 0 && !/^clusterqueue/.test(s.target));
-  const wake = verified(T.runWake).find(s => s.from === 0), dgd = verified(T.set).find(s => /^dgd\//.test(s.target)), epp = verified(T.set).find(s => /^epp\//.test(s.target));
-  const j = T.journal || [], cells = [];
-  const bars = (n, on) => `<div class="bars">${Array.from({ length: n }, (_, i) => `<i class="${i < on ? "" : "off"}" style="height:${i < on ? 100 : 34}%"></i>`).join("")}</div>`;
-  if (hot) cells.push(["w3", "Kubernetes", "Right-size replicas", "Sized on forecast demand and measured capacity, plus the headroom the agent chose.", bars(hot.from, hot.to) + `<div class="kv"><span>${esc(hot.target)}</span><b>${hot.from} → ${hot.to} replicas, verified</b></div>`]);
-  if (slept || wake) cells.push(["w3", "Kubernetes", "Sleep the idle, wake before demand", "A model with nothing expected goes to zero. One with demand due is woken, measured or not.", `<div class="dots">${slept ? `<s class="zz"></s><span>${esc(slept.target)} asleep</span>` : ""}${wake ? `<s class="on"></s><span>${esc(wake.target)} woken ${wake.from} → ${wake.to}</span>` : ""}</div>`]);
-  if (q) cells.push(["", "Kueue", "Hand freed GPUs to batch", "Quota rises when GPUs free up and drops before a model needs them back.", `<div class="split"><div style="flex:${Math.max(q.to, .001)};background:var(--acc2)">${q.to} to batch</div><div style="flex:${Math.max(4 - q.to, .001)};background:var(--acc)">${4 - q.to} serving</div></div><div class="kv"><span>${esc(q.target.replace("clusterqueue/", ""))}</span><b>${q.from} → ${q.to}</b></div>`]);
-  if (T.tune) cells.push(["", "llm-d", "Tune the router under live traffic", "Tries scorer weights and keeps the fastest. A tie keeps yours.", `<div class="bars">${T.tune.trials.map(t => `<i style="height:${Math.round(100 * t.p95_ttft / Math.max(...T.tune.trials.map(x => x.p95_ttft)))}%;background:${t.value === T.tune.kept ? "var(--acc)" : "var(--line2)"}"></i>`).join("")}</div><div class="kv"><span>weights ${T.tune.trials.map(t => t.value).join(" · ")}</span><b>kept ${T.tune.kept}</b></div>`]);
-  if (dgd) cells.push(["", "NVIDIA Dynamo", "Scale a Dynamo service", "The same verify and rollback, on a service inside a DynamoGraphDeployment.", bars(dgd.to, dgd.to) + `<div class="kv"><span>${esc(dgd.target)}</span><b>${dgd.from} → ${dgd.to}</b></div>`]);
-  if (T.route) cells.push(["w3", "LiteLLM", "Route to the cheapest provider that can take it", "Cheapest first, inside each route's limit. In the lab both stand-in providers started at 50 / 50.", `<div class="split" id="rsplit"><div style="flex:1;background:var(--acc)">50</div><div style="flex:1;background:var(--vio)">50</div></div><div class="kv"><span>${T.route.shares.map(s => esc(s.name)).join(" · ")}</span><b>now ${T.route.shares.map(s => s.weight).join(" / ")}</b></div>`]);
-  if (j.length) cells.push(["w3", "Records", "Every decision, sealed", "A hash-chained journal: edit or drop an entry and the chain breaks. Agent turns are OpenTelemetry gen_ai spans.", `<div class="chain">${j.slice(0, 3).map((e, i) => `${i ? "<i></i>" : ""}<span>#${e.seq} ${e.entry.agent ? "proposal" : "apply"} ${esc(String(e.hash).slice(0, 8))}</span>`).join("")}<i></i><span style="color:var(--acc)">chain intact</span></div>`]);
-  $("#bento").innerHTML = cells.map(([w, via, t, d, viz]) => `<div class="cell ${w} rv"><div class="via">${esc(via)}</div><h3>${esc(t)}</h3><p>${esc(d)}</p><div class="viz">${viz}</div></div>`).join("");
-  const rs = $("#rsplit"); if (rs && T.route) { const go = () => [...rs.children].forEach((d, i) => { const w = T.route.shares[i].weight; d.style.flex = Math.max(w, .001); d.textContent = w ? w : ""; });
-    if (still) go(); else new IntersectionObserver((es, o) => es.forEach(e => { if (e.isIntersecting) { o.disconnect(); setTimeout(go, 700); } }), { threshold: .8 }).observe(rs); }
+/* ---------- Start ---------- */
+(function start() {
+  const out = (TG.start || "").split("3. Your commands")[0].trim();
+  const paths = [
+    ["On your laptop, no GPUs", [
+      ["Bring up the lab", "A local cluster with eight simulated GPUs, the llm-d router, Kueue, a LiteLLM gateway and Prometheus. Needs Docker, kind, kubectl, helm, Rust and uv.", "git clone https://github.com/dshakes/tokengrid && cd tokengrid\nlab/up.sh\nkubectl -n lab port-forward deploy/prometheus 19090:9090 &\nalias tg=\"cargo run --release --\"; P=http://127.0.0.1:19090"],
+      ["Let it check itself and tell you what to run", "It checks what it needs, lists what is running, and prints your next commands with your values filled in.", "tg start --url $P --namespace lab", out],
+      ["Give the agent a goal", "Sign in to the Claude API once. Leave off --approve to watch it plan without changing anything.", "ant auth login   # or set ANTHROPIC_API_KEY\ntg operate \"Free as many GPUs for batch work as is safe.\" --namespace lab --prom $P --approve"],
+    ]],
+    ["Against your cluster", [
+      ["Install the command", "One Rust binary. It uses your current kubeconfig context and your Prometheus.", "cargo install --git https://github.com/dshakes/tokengrid tokengrid"],
+      ["Read-only first", "The checks tell you what is missing: GPU metrics, model server metrics, a latency bucket at your target.", "tokengrid doctor --url http://prometheus:9090 --namespace <your models>\ntokengrid prom --url http://prometheus:9090 --hours 24"],
+      ["Get a plan, read it, then decide", "Nothing here writes to the cluster. The plan is a JSON file you can review.", "tokengrid --advise curves/ prom --url http://prometheus:9090 > advice.json\ntokengrid apply advice.json --namespace <your models> --prom http://prometheus:9090"],
+    ]],
+    ["Running in the cluster", [
+      ["Build the image", "A non-root image with nothing in it but the binary. A tagged release also builds one.", "docker build -t <your registry>/tokengrid:0.0.1 . && docker push <your registry>/tokengrid:0.0.1"],
+      ["Install with Helm, proposing only", "It gets the least access it can work with: it cannot delete, create pods or read secrets.", "helm -n <your models> install tokengrid deploy/chart \\\n  --set image.repository=<your registry>/tokengrid --set image.tag=0.0.1 \\\n  --set prometheus=http://prometheus:9090"],
+      ["Turn it on when the plans look right", "Set approve to act on its own plans, or give it a goal to run the operator agent on a loop.", "helm -n <your models> upgrade tokengrid deploy/chart --reuse-values --set approve=true\n# or: --set goal=\"Keep batch supplied with every GPU serving does not need.\""],
+    ]],
+  ];
+  const tabs = $("paths");
+  tabs.innerHTML = paths.map(([name], i) => `<button role="tab" data-i="${i}" aria-selected="${i === 0}">${name}</button>`).join("");
+  const pick = (i) => {
+    [...tabs.children].forEach((b, j) => b.setAttribute("aria-selected", j === i));
+    $("steps").innerHTML = paths[i][1].map(([h, p, code, printed]) => `<div class="step"><div><h3>${h}</h3><p>${p}</p><div class="codebox"><pre>${esc(code)}</pre></div>${printed ? `<details><summary style="cursor:pointer;color:var(--mute);font-size:.9rem">What it printed in the lab</summary><pre style="margin-top:8px">${esc(printed)}</pre></details>` : ""}</div></div>`).join("");
+    window.addCopy && window.addCopy($("steps"));
+  };
+  tabs.onclick = (e) => { const b = e.target.closest("button"); if (b) pick(+b.dataset.i); };
+  pick(0);
 })();
 
-// ---- Start: the command builder
-(function kiosk() {
-  const ids = ["k-prom", "k-ns", "k-kueue", "k-gw", "k-agent", "k-lab"], el = Object.fromEntries(ids.map(i => [i, $("#" + i)]));
-  const draw = () => { const lab = el["k-lab"].checked, Pm = lab ? "http://127.0.0.1:19090" : el["k-prom"].value.trim() || "http://prometheus:9090", NS = lab ? "lab" : el["k-ns"].value.trim() || "models";
-    el["k-prom"].disabled = el["k-ns"].disabled = lab;
-    const quota = el["k-kueue"].checked || lab ? " \\\n  --batch-quota " + (lab ? "batch/a100=NVIDIA-A100-SXM4-40GB" : "<queue>/<flavor>=<gpu type>") : "";
-    const agent = el["k-agent"].checked, b = [];
-    if (lab) b.push(["bring up the lab: Docker, kind, kubectl, helm, uv, Rust", `git clone https://github.com/dshakes/tokengrid && cd tokengrid\nlab/up.sh\nkubectl -n lab port-forward deploy/prometheus 19090:9090 &\nalias tokengrid="cargo run --release --"`]);
-    else b.push(["install", `cargo install --git https://github.com/dshakes/tokengrid tokengrid`]);
-    b.push(["check what it needs, see what is running", `tokengrid start --url ${Pm} --namespace ${NS}`]);
-    b.push(["where the reserved GPU-hours go", `tokengrid prom --url ${Pm} --hours 24`]);
-    b.push(["measure capacity, one model and GPU type at a time", lab ? `lab/sweep.sh mid && mkdir -p curves\ntokengrid curve lab/.cache/sweep/mid --model lab/mid \\\n  --gpu-type NVIDIA-L40S > curves/mid.json` : `tokengrid curve <sweep dir> --model <model> \\\n  --gpu-type <gpu type> > curves/<model>.json`]);
-    if (agent) b.push(["ask it anything", `ant auth login   # or set ANTHROPIC_API_KEY\ntokengrid --curves curves ask "Which model wastes the most GPU time?" --url ${Pm}`]);
-    if (agent) b.push(["give it a goal: every change is a dry run until you add --approve", `tokengrid --curves curves --forecast-mins 30 --journal journal.jsonl \\\n  operate "Free as many GPUs for batch as is safe" \\\n  --namespace ${NS} --prom ${Pm}${quota}`], ["keep it operating", `# the same, with --every 600 --approve`]);
-    else b.push(["let it run: it only proposes until you add --approve", `tokengrid --curves curves --forecast-mins 30 --journal journal.jsonl \\\n  run --namespace ${NS} --prom ${Pm}${quota}`]);
-    if (el["k-gw"].checked || lab) b.push(["route across providers through your gateway", `tokengrid route ${lab ? "lab/routes.json" : "routes.json"} --demand-tpm 2400 \\\n  --gateway gateway --namespace ${NS} --prom ${Pm}`]);
-    $("#cmds").innerHTML = b.map(([t, c]) => `<div class="blk"><button class="cp" data-copy>copy</button><div class="c mono" style="font-size:12.5px"># ${esc(t)}</div><pre>${esc(c)}</pre></div>`).join(""); };
-  ids.forEach(i => el[i].addEventListener("input", draw)); draw();
+/* ---------- Status ---------- */
+(function real() {
+  $("status").innerHTML = "<thead><tr><th>Piece</th><th>Today</th><th>Checked in</th><th>Not yet</th></tr></thead><tbody>" + (TG.status || []).map((r) => `<tr><td><b>${r[0]}</b></td><td>${md(r[1])}</td><td>${md(r[2])}</td><td style="color:var(--mute)">${md(r[3])}</td></tr>`).join("") + "</tbody>";
+  $("caught").innerHTML = (TG.caught || []).map((c) => `<div class="card"><span class="chip bad"><span class="dot"></span>${esc(c[0])}</span><h3>${esc(c[1])}</h3><p>${md(c[2])}</p><p><b>Fixed.</b> ${md(c[3])}</p></div>`).join("");
 })();
-
-// ---- Status
-$("#stat").innerHTML = `<tr><th>Piece</th><th>Today</th><th>Checked in</th><th>Not yet</th></tr>` + [
-  ["Observe", "Where reserved GPU-hours go, one or several clusters", "lab, CI", "Per-cluster breakdown"],
-  ["Measure", "Capacity curve per model and GPU type from a stepped load test", "lab, CI", "Real GPUs"],
-  ["Advise", "Replica counts from forecast demand; replay; step-by-step backtest", "lab, CI", "A learned forecast; llm-d's simulator as the twin"],
-  ["Act on GPUs", "Replicas, sleep and wake, Kueue quota, llm-d scorer weights, Dynamo replicas; verify and roll back", "lab (Dynamo: a stand-in type, no operator)", "Sleeping a bursty model and waking it in time, shown end to end; waking on a request nobody forecast"],
-  ["Providers", "Cheapest-first split, applied to a LiteLLM gateway", "lab, CI", "Reading provider usage and errors from the gateway"],
-  ["Global", "Placement across clusters and GPU types; what to reserve", "unit tests; lab with one cluster under two names", "Two real clusters; cover for losing one"],
-  ["Agent", "Operates toward a goal through a gate, one verified change at a time; answers questions; remembers earlier runs", "lab, live runs; gate unit-tested", "Agents that run the measurements; continuous mode soaked for days"],
-  ["Records", "Hash-chained journal; OpenTelemetry traces with gen_ai spans; MCP server", "lab", "A replicated event log"],
-].map(r => `<tr><td><b>${r[0]}</b></td><td>${r[1]}</td><td class="ok">${r[2]}</td><td class="no">${r[3]}</td></tr>`).join("");
-$("#rec").textContent = T.recorded ? `lab output recorded ${T.recorded}` : "";
-watch();
+window.addCopy && window.addCopy(document);
 </script>
 </body>
 </html>

@@ -1,5 +1,5 @@
 name: release
-# Pushing a tag like v0.1.0 builds the image and pushes it to ghcr.io.
+# Pushing a tag like v0.1.0 builds the image and the Helm chart and pushes both to ghcr.io.
 on:
   push: { tags: ["v*"] }
 permissions: { contents: read, packages: write }
@@ -13,3 +13,8 @@ jobs:
       - run: |
           docker build -t ghcr.io/${{ github.repository }}:${{ github.ref_name }} -t ghcr.io/${{ github.repository }}:latest .
           docker push --all-tags ghcr.io/${{ github.repository }}
+      - run: |
+          V="${GITHUB_REF_NAME#v}"
+          helm package deploy/chart --version "$V" --app-version "$V"
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm push "tokengrid-$V.tgz" oci://ghcr.io/${{ github.repository_owner }}/charts

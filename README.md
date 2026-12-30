@@ -6,7 +6,9 @@
 </a>
 
 <p align="center">
-  <a href="https://dshakes.github.io/tokengrid/"><b>Interactive site</b></a> ·
+  <a href="https://dshakes.github.io/tokengrid/"><b>Site: step through a recorded run</b></a> ·
+  <a href="https://dshakes.github.io/tokengrid/docs.html"><b>Docs</b></a> ·
+  <a href="https://dshakes.github.io/tokengrid/architecture.html"><b>Architecture</b></a> ·
   <a href="#try-it-no-gpus-needed">Try it</a> ·
   <a href="docs/DESIGN.md">Design</a> ·
   <a href="#what-is-real-today">Status</a>
@@ -37,7 +39,7 @@
   <img src="docs/assets/how-light.svg" alt="Tokengrid observes, measures, decides and acts; your gateway, router, model servers and batch queue keep serving" width="100%">
 </picture>
 
-Grey dots are requests: they never touch Tokengrid. Green dots are decisions. [Click through the same diagram on the site](https://dshakes.github.io/tokengrid/#how) to see the command behind each box and what it printed.
+Grey dots are requests: they never touch Tokengrid. Blue dots are decisions. [Pick a system on the site](https://dshakes.github.io/tokengrid/#how) to see what Tokengrid reads from it, what it writes, and what happened in the lab.
 
 ## Give it a goal. It acts through a gate.
 
@@ -97,7 +99,7 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 | Run the loop without an agent | `tg --curves curves --forecast-mins 30 run --namespace lab --prom $P --approve` |
 | Hand freed GPUs to batch | add `--batch-quota batch/a100=NVIDIA-A100-SXM4-40GB` |
 | Set or tune a router weight | `tg tune epp/hot-epp/prefix-cache-scorer --values 2,6 --namespace lab --prom $P --approve` |
-| Scale a Dynamo service | `tg set dgd/vllm/decode=2 --namespace lab --prom $P --approve` |
+| Scale a Dynamo service | `tg set dgd/<graph>/<service>=2 --namespace lab --prom $P --approve` |
 | Split traffic across providers | `tg route lab/routes.json --demand-tpm 2400 --gateway gateway --namespace lab --prom $P --approve` |
 | Place models across clusters | `tg --curves curves place --url east=$P1 --url west=$P2 --prices prices.json --out plans/` |
 | Decide what to reserve | `tg --buy lab/prices.example.json --curves curves prom --url $P --hours 24` |
@@ -107,7 +109,14 @@ ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.co
 
 Nothing changes a cluster without `--approve`. Without it, every command prints its plan.
 
-`lab/e2e.sh` asserts every stage against the lab's known layout. `lab/replay.sh` sends the public Azure LLM trace through the llm-d router.
+| Lab script | Proves |
+|---|---|
+| `lab/e2e.sh` | Every stage against the lab's known layout. Runs in CI. |
+| `lab/replay.sh` | The public Azure LLM trace through the llm-d router. |
+| `lab/xc.sh` | A second cluster with a different GPU type and the real Dynamo operator: measure, place, and move a model across the two. |
+| `lab/soak.sh` | A model used one minute in forty is slept, is awake for its next burst, and loses no request. |
+| `lab/measure.sh` | The program the agent runs to measure a model it cannot size (`operate --measure-cmd lab/measure.sh`). |
+| `lab/rollback.sh` | The agent, told to shrink an overloaded model, is rolled back, gets no further change, and the next cycle is a dry run. |
 
 ## Against your cluster
 
@@ -120,10 +129,11 @@ To run it in the cluster, with only the access it uses (it cannot delete, create
 
 ```sh
 docker build -t <your registry>/tokengrid:0.0.1 . && docker push <your registry>/tokengrid:0.0.1
-kubectl -n <your models> apply -f deploy/tokengrid.yaml     # set the image and Prometheus URL first
+helm -n <your models> install tokengrid deploy/chart \
+  --set image.repository=<your registry>/tokengrid --set image.tag=0.0.1 --set prometheus=http://prometheus:9090
 ```
 
-As shipped it only proposes. There is no published image yet: tagging a release builds one.
+Give it your capacity curves as a ConfigMap (`--set curves.configMap=<name>`); without them it has nothing to size on. As installed it only proposes. `--set approve=true` lets it act; `--set goal="..."` runs the operator agent on a loop. Without Helm, `deploy/tokengrid.yaml` is the same chart rendered with its defaults. There is no published image yet: tagging a release builds the image and the chart. [Every value and what the service account may do](https://dshakes.github.io/tokengrid/docs.html#deploy).
 
 It expects the NVIDIA DCGM exporter and vLLM metrics in Prometheus. Label names vary between installs; the joins are in [crates/tokengrid/src/prom.rs](crates/tokengrid/src/prom.rs). The agent calls `claude-opus-5-6` with a hard token cap per run (`--agent-max-tokens`).
 
@@ -134,31 +144,33 @@ It expects the NVIDIA DCGM exporter and vLLM metrics in Prometheus. Label names 
   <img src="docs/assets/stages-light.svg" alt="Stages: observe, measure, advise, act on GPUs, providers, global" width="100%">
 </picture>
 
-"Lab" means it ran end to end on a local cluster with **simulated GPUs**. Nothing has run on real GPUs yet, so the lab checks the method and the plumbing, not GPU performance.
+"Lab" means it ran end to end on local clusters with **simulated GPUs**. Nothing has run on real GPUs yet, so the lab checks the method and the plumbing, not GPU performance.
 
+<!-- status:start (generated from docs/data/status.json by docs/data/bundle.py) -->
 | Piece | Today | Checked in | Not yet |
 |---|---|---|---|
 | Observe | Where reserved GPU-hours go, one or several clusters | lab, CI | Per-cluster breakdown |
-| Measure | Capacity curve per model and GPU type | lab, CI | Real GPUs |
+| Measure | Capacity curve per model and GPU type | lab | Real GPUs |
 | Advise | Replicas from forecast demand; replay; backtest | lab, CI | A learned forecast; llm-d's simulator as the twin |
-| Act on GPUs | Replicas, sleep and wake, Kueue quota, llm-d scorer weights, Dynamo replicas; verify and roll back | lab (Dynamo: a stand-in type, no operator) | Sleeping a bursty model and waking it in time, shown end to end; waking on a request nobody forecast |
+| Act on GPUs | Replicas, sleep and wake, Kueue quota, llm-d scorer weights, Dynamo service replicas; verify and roll back | lab, CI; Dynamo against the real 1.4.2 operator with its mocker engine | Waking on a request nobody forecast; Dynamo serving on GPUs |
 | Providers | Cheapest-first split, applied to a LiteLLM gateway | lab, CI | Reading provider usage and errors |
-| Global | Placement across clusters and GPU types; what to reserve | unit tests; lab with one cluster under two names | Two real clusters; cover for losing one |
-| Agent | Operates toward a goal, one gated and verified change at a time; reads its earlier runs; answers questions | lab, live runs; the gate in unit tests | Continuous mode run for days; a rollback seen in a live agent run; agents that run the measurements |
-| Deploy | Non-root image, least-privilege RBAC, runs as a controller in the cluster | lab (proposing only); image build in CI | A published image; a Helm chart |
+| Global | Placement across clusters and GPU types; what to reserve | lab with two clusters: measured, placed, applied, traffic moved | Cover for losing a cluster; a hub that pushes plans |
+| Agent | Operates toward a goal, one gated and verified change at a time; reads its earlier runs; can run your load test; answers questions | lab, live runs: a rollback, a two-cycle continuous run, its own load test, and a run from inside the cluster; the gate in unit tests | Continuous mode run for days; one agent run across clusters |
+| Deploy | Non-root image pinned by digest, Helm chart, least-privilege RBAC, runs as a controller in the cluster | lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI | A published image and chart (built when a release is tagged) |
 | Records | Hash-chained journal, OpenTelemetry traces, MCP server | lab | A replicated event log |
+<!-- status:end -->
 
-Known limits, plainly: the forecast is seasonal-naive, so a first-ever burst is a surprise; placement is greedy, not a solver; lowering a Kueue quota does not evict jobs already admitted; the hub hands sites plan files, there is no hub server.
+Known limits, plainly: the forecast is seasonal-naive, so a first-ever burst is a surprise, and a period shorter than about half an hour never sleeps; placement is greedy, not a solver; lowering a Kueue quota does not evict jobs already admitted; the hub hands sites plan files, there is no hub server.
 
 ## Repository
 
 | Path | Holds |
 |---|---|
 | [crates/tokengrid](crates/tokengrid) | The `tokengrid` command and library (Rust) |
-| [deploy/](deploy/) | In-cluster controller with least-privilege RBAC; `Dockerfile` at the root |
-| [lab/](lab/) | Local cluster, gateway and providers, trace replay, load sweep, end-to-end check |
+| [deploy/](deploy/) | Helm chart and the plain manifest rendered from it, least-privilege RBAC; `Dockerfile` at the root |
+| [lab/](lab/) | Local clusters, gateway and providers, trace replay, load sweep, end-to-end check, two-cluster, soak and rollback drills |
 | [docs/DESIGN.md](docs/DESIGN.md) | Rules, adapters, stack, stages and gates |
-| [docs/](docs/) | The site, its recorded data (`data/`), and the artwork generators (`assets/art.py`, `assets/demo.py`) |
+| [docs/](docs/) | The site and docs page, their recorded data (`data/`), and the artwork generators (`assets/art.py`, `assets/demo.py`) |
 | [research/killtests/](research/killtests/) | Earlier Python prototypes |
 
 ## Development
@@ -172,7 +184,7 @@ Rust 2024, `unsafe` forbidden, no `unwrap` outside tests.
 
 ## Built on
 
-llm-d (router, inference simulator), Kueue, LiteLLM, NVIDIA Dynamo's API types, inference-perf, Gateway API Inference Extension, the Run:ai fake GPU operator, and the Azure public LLM inference trace.
+llm-d (router, inference simulator), Kueue, LiteLLM, NVIDIA Dynamo (operator and mocker engine), inference-perf, Gateway API Inference Extension, the Run:ai fake GPU operator, and the Azure public LLM inference trace.
 
 ## Licence
 

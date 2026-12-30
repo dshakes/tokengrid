@@ -2,9 +2,10 @@
 import json, pathlib, random
 
 OUT = pathlib.Path(__file__).parent
+# The site's palette (docs/site.css): acc is the blue of a serving GPU, acc2 the coral of a change, sun is batch.
 THEMES = {
-    "dark": dict(bg="#0A0D12", panel="#121821", line="#27303C", text="#F2F5F8", mute="#8D99A6", acc="#35E0A1", acc2="#6AA8FF", dim="#1A222D"),
-    "light": dict(bg="#FFFFFF", panel="#F4F6F9", line="#D9E0E8", text="#0E1319", mute="#5D6875", acc="#089462", acc2="#2463EB", dim="#E9EEF3"),
+    "dark": dict(bg="#0C0E13", panel="#13161D", line="#262B36", text="#E7EAF0", mute="#98A1B0", acc="#7C9BFF", acc2="#EC7C62", sun="#D9B45A", dim="#1F242E"),
+    "light": dict(bg="#F7F8FA", panel="#FFFFFF", line="#E2E6EC", text="#101828", mute="#5A6475", acc="#2A4FC7", acc2="#C2472D", sun="#D8A93B", dim="#E4E8EE"),
 }
 SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Helvetica,Arial,sans-serif"
 MONO = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace"
@@ -22,7 +23,7 @@ def text(x, y, s, t, size=16, fill="text", weight=400, anchor="start", font=SANS
 
 
 def mark(x, y, t, cell=13, gap=4):
-    lit = {(0, 2): "acc", (1, 1): "acc", (1, 2): "acc2", (2, 0): "acc", (2, 1): "acc", (2, 2): "acc"}
+    lit = {(0, 2): "acc", (1, 1): "acc", (1, 2): "sun", (2, 0): "acc", (2, 1): "acc", (2, 2): "acc2"}
     return "".join(f'<rect x="{x+c*(cell+gap)}" y="{y+r*(cell+gap)}" width="{cell}" height="{cell}" rx="3" fill="{t[lit.get((r,c),"line")]}"/>'
                    for r in range(3) for c in range(3))
 
@@ -30,9 +31,9 @@ def mark(x, y, t, cell=13, gap=4):
 def hero(t):
     b = "<style>@keyframes p{0%,100%{opacity:.45}50%{opacity:1}}.p{animation:p 4s ease-in-out infinite}@media (prefers-reduced-motion:reduce){.p{animation:none}}</style>"
     b += mark(64, 74, t) + text(128, 114, "tokengrid", t, 54, weight=750, spacing=-1.5)
-    b += text(64, 186, "The decision plane for LLM inference.", t, 31, weight=650, spacing=-.5)
-    b += text(64, 226, "Measures your GPU fleet, decides what runs where, and drives the", t, 18, "mute")
-    b += text(64, 252, "systems you already run. Requests never pass through it.", t, 18, "mute")
+    b += text(64, 186, "Give your GPU fleet a goal.", t, 31, weight=650, spacing=-.5)
+    b += text(64, 226, "An agent plans, makes one change, checks latency, decides the next.", t, 18, "mute")
+    b += text(64, 252, "It drives the systems you already run. Requests never pass through it.", t, 18, "mute")
     x = 64
     for chip in ["llm-d", "Kueue", "Dynamo", "LiteLLM", "Prometheus", "MCP"]:
         w = 22 + len(chip) * 8.4
@@ -46,14 +47,14 @@ def hero(t):
             # Idle capacity thins out left to right: before and after.
             p = rng.random()
             busy = 0.25 + 0.06 * c
-            kind = "acc" if p < busy else "acc2" if p < busy + 0.12 + 0.01 * c else "dim"
-            op = 1 if kind == "dim" else round(0.55 + 0.45 * rng.random(), 2)
+            kind = "acc" if p < busy else "sun" if p < busy + 0.12 + 0.01 * c else "dim"
+            op = 1 if kind in ("dim", "sun") else round(0.55 + 0.45 * rng.random(), 2)
             pulse = "" if kind == "dim" else f' class="p" style="animation-delay:{round(rng.random()*4,1)}s"'
             b += f'<rect x="{770+c*34}" y="{66+r*34}" width="26" height="26" rx="6" fill="{t[kind]}" opacity="{op}"{pulse}/>'
     b += text(770, 356, "reserved GPUs", t, 12.5, "mute", font=MONO)
-    for i, (k, label) in enumerate([("acc", "serving"), ("acc2", "batch"), ("dim", "idle")]):
+    for i, (k, label) in enumerate([("acc", "serving"), ("sun", "batch"), ("dim", "idle")]):
         b += f'<rect x="{908+i*84}" y="345" width="12" height="12" rx="3" fill="{t[k]}"/>' + text(926 + i * 84, 356, label, t, 12.5, "mute", font=MONO)
-    return svg(1200, 390, b, t, "Tokengrid: the decision plane for LLM inference")
+    return svg(1200, 390, b, t, "Tokengrid: give your GPU fleet a goal")
 
 
 def card(x, y, w, h, head, sub, t, accent=False):
@@ -173,7 +174,80 @@ def loop(t):
     return svg(1200, 318, b, t, "The agent loop: goal, agent, gate, apply, verify, journal. Each result returns to the agent, which decides the next change; a rollback ends its changes for the run")
 
 
-for name, draw in [("loop", loop), ("hero", hero), ("how", how), ("stats", stats), ("stages", stages)]:
+def markers(t, prefix):
+    return "<defs>" + "".join(
+        f'<marker id="{prefix}-{k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="{t[k]}"/></marker>'
+        for k in ("mute", "acc", "acc2")) + "</defs>"
+
+
+def box(x, y, w, h, head, sub, t, stroke="line", fill="panel"):
+    b = f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="14" fill="{t[fill]}" stroke="{t[stroke]}"/>'
+    b += text(x + 16, y + 30, head, t, 17, weight=650)
+    for j, line in enumerate(sub):
+        b += text(x + 16, y + 52 + j * 18, line, t, 12.5, "mute", font=MONO)
+    return b
+
+
+def line(d, t, colour="mute", prefix="e", dash=False):
+    return (f'<path d="{d}" fill="none" stroke="{t[colour]}" stroke-width="1.6" '
+            f'{"stroke-dasharray=\'5 5\' " if dash else ""}marker-end="url(#{prefix}-{colour})"/>')
+
+
+def events(t):
+    """What is recorded: every proposal and every result, in one hash-chained journal."""
+    b = markers(t, "e")
+    row = [("Sources", ["Prometheus", "Kubernetes API"]), ("Samples", ["5-minute steps", "per GPU, per model"]),
+           ("Planner · Agent", ["advice, replay,", "one change chosen"]), ("Gate", ["planned or allowed,", "within the limit"]),
+           ("Adapters", ["apply, wait,", "verify or roll back"])]
+    w, gap, y = 192, 30, 56
+    for i, (h, sub) in enumerate(row):
+        x = 60 + i * (w + gap)
+        b += box(x, y, w, 92, h, sub, t, "acc" if i == 4 else "line")
+        if i < 4:
+            b += line(f"M{x+w+4} {y+46}H{x+w+gap-4}", t)
+    jy = 226
+    b += f'<rect x="60" y="{jy}" width="1080" height="74" rx="14" fill="{t["bg"]}" stroke="{t["acc2"]}"/>'
+    b += text(78, jy + 30, "Journal", t, 17, weight=650) + text(78, jy + 54, "append-only, each entry hashes the one before", t, 12.5, "mute", font=MONO)
+    x = 470
+    for k, name in enumerate(["proposed", "applied", "verified", "rolled_back"]):
+        wd = 24 + len(name) * 8.2
+        b += f'<rect x="{x}" y="{jy+22}" width="{wd}" height="30" rx="15" fill="{t["panel"]}" stroke="{t["line"]}"/>'
+        b += text(x + wd / 2, jy + 42, name, t, 13, "acc" if k == 2 else "text", 600, "middle", MONO)
+        if k < 3:
+            b += text(x + wd + 9, jy + 42, "or" if k == 2 else "→", t, 13, "mute", anchor="middle", font=MONO)
+        x += wd + 18
+    planner, adapters = 60 + 2 * (w + gap) + w / 2, 60 + 4 * (w + gap) + w / 2
+    b += line(f"M{planner-30} {y+96}V{jy-4}", t, "acc2") + line(f"M{adapters} {y+96}V{jy-4}", t, "acc2")
+    b += line(f"M{planner+30} {jy-4}V{y+100}", t, "mute", dash=True)
+    b += text(planner + 40, 190, "history: what was tried", t, 12.5, "mute", font=MONO)
+    b += text(adapters - 10, 190, "every result", t, 12.5, "acc2", 600, "end", MONO)
+    b += text(60, 334, "One run is one OpenTelemetry trace. `tokengrid journal` checks the chain.", t, 14.5, "mute")
+    return svg(1200, 360, b, t, "Event flow: sources become samples, the planner and agent choose, the gate allows, adapters apply and verify, and every proposal and result is written to a hash-chained journal the agent reads back")
+
+
+def sites(t):
+    """Two clusters, one placement: as run by lab/xc.sh."""
+    b = markers(t, "s")
+    b += box(440, 40, 320, 84, "tokengrid place", ["reads both clusters,", "cheapest per token first"], t, "acc")
+    for i, (name, gpu, note) in enumerate([("east", "L40S", "scale down behind the traffic"), ("west", "L4", "scale up first")]):
+        x = 60 + i * 600
+        b += f'<rect x="{x}" y="196" width="480" height="150" rx="16" fill="{t["bg"]}" stroke="{t["line"]}"/>'
+        b += text(x + 462, 224, f"CLUSTER {name.upper()}", t, 12.5, "mute", 700, "end", MONO, 2)
+        b += box(x + 18, 238, 210, 90, "tokengrid apply", [f"{name}.json", "verify, or roll back"], t)
+        b += box(x + 252, 238, 210, 90, "Model servers", [f"lab/xc on {gpu}", "own Prometheus"], t)
+        b += line(f"M{x+232} 283H{x+248}", t, "acc", "s")
+        b += line(f"M{x+357} 234V160H{764 if i else 436}V128" if False else (f"M{x+357} 196V150H{520 if i == 0 else 680}V128"), t, "mute", "s", dash=True)
+        b += line(f"M{560 if i == 0 else 640} 128V170H{x+123}V234", t, "acc", "s")
+        b += text(x + 123 + (12 if i == 0 else -12), 188, note, t, 12.5, "acc", 600, "start" if i == 0 else "end", MONO)
+    b += box(440, 392, 320, 74, "Gateway", ["route weights: east 0, west 100"], t)
+    b += line("M600 128V388", t, "acc", "s")
+    b += line("M436 429H300V350", t, "mute", "s", dash=True) + line("M764 429H900V350", t, "mute", "s", dash=True)
+    b += text(60, 500, "Order across clusters: grow where traffic is going, move the traffic, shrink behind it.", t, 14.5, "mute")
+    b += text(1140, 500, "dashed: metrics and requests", t, 12.5, "mute", anchor="end", font=MONO)
+    return svg(1200, 526, b, t, "Two clusters, one placement: place reads both clusters and writes one plan each; each cluster applies its own plan and the gateway weights move the traffic")
+
+
+for name, draw in [("events", events), ("sites", sites), ("loop", loop), ("hero", hero), ("how", how), ("stats", stats), ("stages", stages)]:
     for theme, t in THEMES.items():
         drawn = draw(t)
         if drawn:

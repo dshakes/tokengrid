@@ -55,6 +55,12 @@ pub enum Event {
 pub trait Adapter {
     fn get(&self, target: &str) -> impl Future<Output = Result<i32>>;
     fn set(&self, target: &str, n: i32) -> impl Future<Output = Result<()>>;
+    /// How many of the target's replicas are ready, where that means something.
+    /// A scale-up is not verified until they all are: a replica that cannot be
+    /// scheduled leaves latency unchanged and would otherwise pass.
+    fn ready(&self, _target: &str) -> impl Future<Output = Result<Option<i32>>> {
+        async { Ok(None) }
+    }
 }
 
 /// Says whether the fleet is still meeting its target.
@@ -117,20 +123,41 @@ pub async fn run<A: Adapter, V: Verifier>(
             trace::set("tokengrid.outcome", "stale");
             continue;
         }
-        let outcome = async {
+        let outcome: Result<Option<String>> = async {
             adapter.set(&step.target, step.to).await?;
             log.push(Event::Applied { step: step.clone() });
             tokio::time::sleep(settle).await;
-            verifier.healthy().await
+            if step.to > step.from {
+                // New replicas get the settle time once more to become ready.
+                let poll = (settle / 6).max(Duration::from_secs(1));
+                let mut waited = Duration::ZERO;
+                loop {
+                    match adapter.ready(&step.target).await? {
+                        Some(ready) if ready < step.to && waited < settle => {
+                            tokio::time::sleep(poll).await;
+                            waited += poll;
+                        }
+                        Some(ready) if ready < step.to => {
+                            return Ok(Some(format!(
+                                "only {ready} of {} replicas became ready",
+                                step.to
+                            )));
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            Ok((!verifier.healthy().await?)
+                .then(|| "latency target missed after the change".to_owned()))
         }
         .await;
         let reason = match outcome {
-            Ok(true) => {
+            Ok(None) => {
                 trace::set("tokengrid.outcome", "verified");
                 log.push(Event::Verified { step: step.clone() });
                 continue;
             }
-            Ok(false) => "latency target missed after the change".to_owned(),
+            Ok(Some(reason)) => reason,
             Err(e) => format!("{e:#}"),
         };
         trace::set("tokengrid.outcome", "rolled_back");
@@ -156,12 +183,15 @@ mod tests {
     struct Fake {
         state: RefCell<HashMap<String, i32>>,
         fail_set: bool,
+        /// The most replicas that ever become ready, as on a cluster with no free GPU.
+        ready_cap: Option<i32>,
     }
     impl Fake {
         fn new(pairs: &[(&str, i32)]) -> Self {
             Self {
                 state: RefCell::new(pairs.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect()),
                 fail_set: false,
+                ready_cap: None,
             }
         }
         fn get(&self, t: &str) -> i32 {
@@ -178,6 +208,9 @@ mod tests {
             }
             self.state.borrow_mut().insert(target.to_owned(), n);
             Ok(())
+        }
+        async fn ready(&self, target: &str) -> Result<Option<i32>> {
+            Ok(self.ready_cap.map(|cap| cap.min(self.get(target))))
         }
     }
     /// Healthy until `after` checks have been made.
@@ -238,6 +271,26 @@ mod tests {
             "first restored, second never touched"
         );
         assert!(matches!(log.last(), Some(Event::RolledBack { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_scale_up_whose_replicas_never_become_ready_is_rolled_back() {
+        let fake = Fake {
+            ready_cap: Some(3),
+            ..Fake::new(&[("hot", 3)])
+        };
+        let health = Health {
+            calls: RefCell::new(0),
+            fail_from: 99,
+        };
+        let (log, ok) = run(&[step("hot", 3, 4)], &fake, &health, NOW)
+            .await
+            .unwrap();
+        assert!(!ok);
+        assert_eq!(fake.get("hot"), 3);
+        assert!(
+            matches!(log.last(), Some(Event::RolledBack { reason, .. }) if reason.contains("3 of 4"))
+        );
     }
 
     #[tokio::test]

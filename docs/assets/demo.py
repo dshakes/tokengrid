@@ -12,7 +12,8 @@ import html, json, pathlib, re, subprocess, tempfile, textwrap
 HERE = pathlib.Path(__file__).parent
 DATA = HERE.parent / "data"
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-BG, PANEL, LINE, TEXT, MUTE, ACC, ACC2, WARN = "#0A0D12", "#121821", "#27303C", "#F2F5F8", "#8D99A6", "#35E0A1", "#6AA8FF", "#F5B84B"
+# The site's palette: serving blue, batch yellow, trouble coral, verified green.
+BG, PANEL, LINE, TEXT, MUTE, ACC, ACC2, WARN, OK = "#0C0E13", "#13161D", "#262B36", "#E7EAF0", "#98A1B0", "#7C9BFF", "#D9B45A", "#EC7C62", "#55C492"
 MONO = "ui-monospace,SFMono-Regular,Menlo,Consolas,monospace"
 SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif"
 
@@ -60,11 +61,11 @@ def terminal():
         elif last and last["tool"] == "apply_change":
             c = next(changes, None)
             good = e["ok"] and c and c["outcome"] == "verified"
-            script.append(("out", ACC if good else WARN, "  ✓ applied and verified, latency target held" if good else "  ✗ " + e["output"][:80]))
+            script.append(("out", OK if good else WARN, "  ✓ applied and verified, latency target held" if good else "  ✗ " + e["output"][:80]))
         elif not e["ok"]:
             script.append(("out", WARN, "  ✗ " + e["output"][:80]))
     done = sum(c["outcome"] == "verified" for c in op["changes"])
-    script.append(("out", ACC, f'{"goal met" if op["finish"] and op["finish"]["goal_met"] else "finished"} · {done} changes verified · {op["turns"]} turns · {op["tokens_used"]:,} tokens'))
+    script.append(("out", OK, f'{"goal met" if op["finish"] and op["finish"]["goal_met"] else "finished"} · {done} changes verified · {op["turns"]} turns · {op["tokens_used"]:,} tokens'))
 
     W, H, rows = 1000, 580, 21
 
@@ -74,7 +75,7 @@ def terminal():
         for i, (kind, colour, s) in enumerate(lines[-rows:]):
             y = 78 + i * 23
             if kind == "cmd":
-                body += f'<text x="28" y="{y}" fill="{ACC}">$</text>'
+                body += f'<text x="28" y="{y}" fill="{OK}">$</text>'
             body += f'<text x="{46 if kind == "cmd" else 28}" y="{y}" fill="{colour}" xml:space="preserve">{html.escape(s)}</text>'
         return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" font-family="{MONO}" font-size="14.5">'
                 f'<rect width="{W}" height="{H}" fill="{BG}"/><rect x="8" y="8" width="{W-16}" height="{H-16}" rx="14" fill="{PANEL}" stroke="{LINE}"/>'

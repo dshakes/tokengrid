@@ -1,0 +1,56 @@
+[
+ [
+  "Found live",
+  "It slept a model five minutes before its burst.",
+  "The forecast was reading data six minutes old, so a burst due soon looked already past. Five requests went unserved.",
+  "Query windows align to steps, and the forecast covers the step its data lags the clock."
+ ],
+ [
+  "Found live",
+  "Then nothing woke it.",
+  "GPU metrics still showed the sleeping model holding its GPU for a step or two, so the planner saw nothing to wake.",
+  "The planner asks the cluster, not the metrics."
+ ],
+ [
+  "Found in review",
+  "A failed rollback did not stop the agent.",
+  "An independent security review found that an error while applying or undoing a change was swallowed, and the agent kept its approval.",
+  "Any failed change ends the agent's changes for the run, with a test."
+ ],
+ [
+  "Found in the cluster",
+  "The controller woke a model the agent had just put to sleep.",
+  "Its advice sized the model from metrics that predated the sleep.",
+  "A model that is asleep with nothing due stays asleep, with a lab check."
+ ],
+ [
+  "Found in the cluster",
+  "The first image would not start.",
+  "A non-numeric user under `runAsNonRoot`, and a build base newer than the runtime's C library.",
+  "Numeric user, matching base images, and CI now builds and runs the image."
+ ],
+ [
+  "Found with real Dynamo",
+  "The adapter wrote an API version Dynamo has deprecated.",
+  "The stand-in type used in the first lab accepted anything, so nothing showed it. The real 1.4.2 operator warned on every write.",
+  "The adapter uses `v1beta1` where the cluster serves it."
+ ],
+ [
+  "Found with two clusters",
+  "The test expected the cheaper GPU to win.",
+  "The L4 is cheaper per hour but measured a quarter of the L40S's tokens per second, so it costs more per token. The plan was right and the test's assumption was wrong.",
+  "The test now follows whichever cluster the plan picks and checks that traffic and replicas moved there."
+ ],
+ [
+  "Found in the cluster",
+  "A scale-up with no free GPU was reported verified.",
+  "The new replica stayed Pending, latency did not move, and the latency check passed. The chart also had no way to give the controller its capacity curves, so on its own it proposed nothing.",
+  "A scale-up is rolled back unless every new replica is ready; rerun in the lab: `only 3 of 4 replicas became ready`. The chart mounts curves from a ConfigMap."
+ ],
+ [
+  "Found in a soak",
+  "A model bursting every 20 minutes was never slept.",
+  "The forecast keeps a step of slack either side of each burst, which covers a whole 20-minute period. Correct, but it means short periods save nothing.",
+  "Documented as a limit; the 40-minute soak sleeps 31 of 54 minutes and loses no request."
+ ]
+]

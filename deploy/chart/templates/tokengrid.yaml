@@ -1,0 +1,158 @@
+# Tokengrid as a site controller in one namespace, with only the access it uses.
+#
+#   kubectl -n <your models> apply -f deploy/tokengrid.yaml
+#   helm -n <your models> install tokengrid deploy/chart        # the same, with values
+#
+# As shipped it only proposes: it prints each cycle's plan and changes nothing.
+# Set approve=true (or add --approve to the args) when you want it to act. To give
+# it a goal instead, set goal="<goal>" and provide the Claude API key in a Secret
+# named tokengrid-claude (key ANTHROPIC_API_KEY).
+#
+# This file is generated from deploy/chart; CI fails if the two differ.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tokengrid
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tokengrid
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, patch]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    verbs: [get, patch, update]
+  {{- if .Values.rbac.configmaps }}
+  # llm-d endpoint picker scorer weights live in a ConfigMap. Remove if unused:
+  # Kubernetes cannot narrow this to one object, so it covers every ConfigMap here.
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, update]
+  {{- end }}
+  {{- if .Values.rbac.dynamo }}
+  # Dynamo graph services. Remove if unused.
+  - apiGroups: [nvidia.com]
+    resources: [dynamographdeployments]
+    verbs: [get, update]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tokengrid
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tokengrid
+subjects:
+  - kind: ServiceAccount
+    name: tokengrid
+{{- if .Values.rbac.kueue }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tokengrid-kueue-{{ .Release.Namespace }}
+rules:
+  - apiGroups: [kueue.x-k8s.io]
+    resources: [clusterqueues]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tokengrid-kueue-{{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tokengrid-kueue-{{ .Release.Namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: tokengrid
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tokengrid
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate # never two controllers at once
+  selector:
+    matchLabels: { app: tokengrid }
+  template:
+    metadata:
+      labels: { app: tokengrid }
+    spec:
+      serviceAccountName: tokengrid
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: tokengrid
+          image: {{ .Values.image.repository }}:{{ .Values.image.tag | default (printf "v%s" .Chart.AppVersion) }}
+          args:
+            - --journal=/var/lib/tokengrid/journal.jsonl
+            {{- if .Values.curves.configMap }}
+            - --curves=/etc/tokengrid/curves
+            {{- end }}
+            {{- range .Values.globalArgs }}
+            - {{ . | quote }}
+            {{- end }}
+            {{- if .Values.goal }}
+            - operate
+            - {{ .Values.goal | quote }}
+            - --every={{ .Values.interval }}
+            {{- else }}
+            - run
+            - --interval={{ .Values.interval }}
+            {{- end }}
+            - --namespace=$(NAMESPACE)
+            - --prom={{ .Values.prometheus }}
+            {{- if .Values.approve }}
+            - --approve
+            {{- end }}
+            {{- range .Values.args }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            - name: NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - name: ANTHROPIC_API_KEY
+              valueFrom: { secretKeyRef: { name: {{ .Values.claudeSecret }}, key: ANTHROPIC_API_KEY, optional: true } }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: state, mountPath: /var/lib/tokengrid }
+            {{- if .Values.curves.configMap }}
+            - { name: curves, mountPath: /etc/tokengrid/curves, readOnly: true }
+            {{- end }}
+      volumes:
+        # The journal. Use a PersistentVolumeClaim to keep it across restarts.
+        - name: state
+          {{- if .Values.journal.persistentVolumeClaim }}
+          persistentVolumeClaim: { claimName: {{ .Values.journal.persistentVolumeClaim }} }
+          {{- else }}
+          emptyDir: { sizeLimit: 256Mi }
+          {{- end }}
+        {{- if .Values.curves.configMap }}
+        - name: curves
+          configMap: { name: {{ .Values.curves.configMap }} }
+        {{- end }}

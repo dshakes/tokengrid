@@ -1,0 +1,23 @@
+# A real NVIDIA Dynamo graph for the west cluster, run by the real operator
+# (lab/xc.sh dynamo installs it). The worker is Dynamo's own GPU-free mocker
+# engine, so the graph serves requests with no GPU and no model weights.
+apiVersion: nvidia.com/v1alpha1
+kind: DynamoGraphDeployment
+metadata: { name: mocker, namespace: lab }
+spec:
+  services:
+    Frontend:
+      componentType: frontend
+      replicas: 1
+      extraPodSpec:
+        mainContainer: { image: "nvcr.io/nvidia/ai-dynamo/dynamo-planner:1.4.2" }
+    decode:
+      componentType: worker
+      subComponentType: decode
+      replicas: 1
+      extraPodSpec:
+        mainContainer:
+          image: "nvcr.io/nvidia/ai-dynamo/dynamo-planner:1.4.2"
+          workingDir: /workspace
+          command: [python3, -m, dynamo.mocker]
+          args: [--model-path, Qwen/Qwen3-0.6B, --speedup-ratio, "1.0"]

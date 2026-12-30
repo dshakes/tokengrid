@@ -3,11 +3,12 @@
 # latency at each step. Output feeds `tokengrid curve`. Needs uv.
 #   lab/sweep.sh mid       # the L40S-backed simulator
 #   lab/sweep.sh tail-b    # an A100-backed simulator
+#   LAB_KUBECONFIG=$PWD/lab/.kubeconfig-west lab/sweep.sh xc west   # another lab cluster, results in .cache/sweep/west
 set -eu
-SVC="${1:?usage: sweep.sh <service>}"
+SVC="${1:?usage: sweep.sh <service> [output name]}"
 cd "$(dirname "$0")"
-export KUBECONFIG="$PWD/.kubeconfig"
-OUT=".cache/sweep/$SVC"; mkdir -p "$OUT"
+export KUBECONFIG="${LAB_KUBECONFIG:-$PWD/.kubeconfig}"
+OUT=".cache/sweep/${2:-$SVC}"; mkdir -p "$OUT"
 cat > "$OUT/config.yml" <<CFG
 load:
   type: poisson

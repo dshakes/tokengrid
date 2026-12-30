@@ -82,7 +82,7 @@ grep -q '"fleet_report"' lab/.cache/mcp.jsonl && grep -q '"replica_advice"' lab/
 echo "mcp e2e ok"
 
 # Router and Dynamo targets: one scorer weight in the llm-d endpoint picker, one service in a
-# DynamoGraphDeployment (a stand-in type: the lab runs no Dynamo operator).
+# DynamoGraphDeployment (a stand-in type here; `lab/xc.sh dynamo` runs the real operator).
 $BIN set dgd/vllm/decode=2 epp/hot-epp/prefix-cache-scorer=4 --namespace lab \
   --prom http://127.0.0.1:19090 --settle 30 --approve > lab/.cache/set.json
 [ "$(kubectl -n lab get dynamographdeployment vllm -o jsonpath='{.spec.services.decode.replicas}')" = 2 ] ||
@@ -111,7 +111,7 @@ $BIN set mid=0 --namespace lab --prom http://127.0.0.1:19090 --settle 5 --approv
 $BIN --curves lab/.cache/no-curves run --once --hours 0.25 --max-changes 9 --namespace lab \
   --prom http://127.0.0.1:19090 > lab/.cache/wake.json
 python3 -c 'import json,sys; s=[x for x in json.load(open("lab/.cache/wake.json"))["steps"] if x["target"]=="mid"]; sys.exit(0 if s and s[0]["from"]==0 and s[0]["to"]>=1 else "no wake planned for the slept model")'
-$BIN set mid=1 --namespace lab --prom http://127.0.0.1:19090 --settle 5 --approve > /dev/null
+$BIN set mid=1 --namespace lab --prom http://127.0.0.1:19090 --settle 20 --approve > /dev/null
 echo "wake e2e ok"
 
 # Stay asleep: a slept model with no demand is not planned back up from metrics that
@@ -120,5 +120,6 @@ $BIN set tail-b=0 --namespace lab --prom http://127.0.0.1:19090 --settle 5 --app
 $BIN --curves lab/.cache/no-curves run --once --hours 0.25 --max-changes 9 --namespace lab \
   --prom http://127.0.0.1:19090 > lab/.cache/asleep.json
 ! grep -q '"target": "tail-b"' lab/.cache/asleep.json
-$BIN set tail-b=1 --namespace lab --prom http://127.0.0.1:19090 --settle 5 --approve > /dev/null
+# tail-b stays asleep: its A100 went to batch above, and a wake with no free GPU is
+# rolled back ("only 0 of 1 replicas became ready"), which is the right answer.
 echo "stay-asleep e2e ok"

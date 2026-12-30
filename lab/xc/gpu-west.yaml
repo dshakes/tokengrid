@@ -1,0 +1,4 @@
+# West: four simulated L4, a slower and cheaper GPU than anything in the east lab.
+topology:
+  nodePools:
+    l4: { gpuProduct: NVIDIA-L4, gpuCount: 4, gpuMemory: 23034 }

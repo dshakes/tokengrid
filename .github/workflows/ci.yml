@@ -28,7 +28,13 @@ jobs:
       - uses: actions/checkout@v4
       - run: lab/up.sh        # kind, kubectl and helm ship on the runner image
       - run: lab/e2e.sh
-      - run: kubectl -n lab apply --dry-run=server -f deploy/tokengrid.yaml -f deploy/kueue-rbac.yaml
+      # The plain manifest is generated from the chart; both must be accepted by a real API server.
+      - run: |
+          helm lint deploy/chart
+          helm template tokengrid deploy/chart --set image.tag=latest | sed '1{/^---$/d;}' | grep -v '^# Source: ' | diff - deploy/tokengrid.yaml
+          export KUBECONFIG=lab/.kubeconfig
+          kubectl -n lab apply --dry-run=server -f deploy/tokengrid.yaml -f deploy/kueue-rbac.yaml
+          helm template tokengrid deploy/chart -n lab --set goal=test --set approve=true --set rbac.kueue=true | kubectl -n lab apply --dry-run=server -f -
 
   image:
     runs-on: ubuntu-24.04

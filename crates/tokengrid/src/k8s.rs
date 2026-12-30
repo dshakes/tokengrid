@@ -10,7 +10,7 @@
 //! - `epp/<name>/<plugin>`: a scorer's weight in the llm-d router's
 //!   `EndpointPickerConfig`, held in `ConfigMap` `<name>`. Restarts Deployment `<name>`.
 //! - `dgd/<name>/<service>`: replicas of one service in a Dynamo
-//!   `DynamoGraphDeployment`.
+//!   `DynamoGraphDeployment`, in `v1beta1` where the cluster serves it, else `v1alpha1`.
 
 use std::fmt::Write as _;
 
@@ -302,8 +302,8 @@ impl Deployments {
         self.restart(name).await
     }
 
-    fn graphs(&self) -> Api<DynamicObject> {
-        let gvk = GroupVersionKind::gvk("nvidia.com", "v1alpha1", "DynamoGraphDeployment");
+    fn graphs(&self, version: &str) -> Api<DynamicObject> {
+        let gvk = GroupVersionKind::gvk("nvidia.com", version, "DynamoGraphDeployment");
         Api::namespaced_with(
             self.client.clone(),
             &self.namespace,
@@ -311,37 +311,61 @@ impl Deployments {
         )
     }
 
+    /// The graph in the newest API version the cluster serves, and the API to write it back.
+    async fn graph(&self, name: &str) -> Result<(Api<DynamicObject>, DynamicObject)> {
+        let beta = self.graphs("v1beta1");
+        match beta.get(name).await {
+            Ok(g) => Ok((beta, g)),
+            // Not served (Dynamo before 1.4) or not there: v1alpha1 gives the real answer.
+            Err(kube::Error::Api(e)) if e.code == 404 => {
+                let alpha = self.graphs("v1alpha1");
+                let g = alpha
+                    .get(name)
+                    .await
+                    .with_context(|| format!("DynamoGraphDeployment {name}"))?;
+                Ok((alpha, g))
+            }
+            Err(e) => Err(e).with_context(|| format!("DynamoGraphDeployment {name}")),
+        }
+    }
+
     async fn get_graph(&self, name: &str, service: &str) -> Result<i32> {
-        let g = self
-            .graphs()
-            .get(name)
-            .await
-            .with_context(|| format!("DynamoGraphDeployment {name}"))?;
-        g.data["spec"]["services"][service]
-            .get("replicas")
-            .and_then(as_count)
+        let (_, mut g) = self.graph(name).await?;
+        graph_replicas(&mut g.data["spec"], service)
+            .and_then(|v| as_count(v))
             .with_context(|| {
                 format!("DynamoGraphDeployment {name} has no replicas for service {service}")
             })
     }
 
     async fn set_graph(&self, name: &str, service: &str, n: i32) -> Result<()> {
-        let mut g = self
-            .graphs()
-            .get(name)
-            .await
-            .with_context(|| format!("DynamoGraphDeployment {name}"))?;
-        *g.data["spec"]["services"][service]
-            .get_mut("replicas")
-            .with_context(|| {
-                format!("DynamoGraphDeployment {name} has no replicas for service {service}")
-            })? = n.into();
-        self.graphs()
-            .replace(name, &PostParams::default(), &g)
+        let (api, mut g) = self.graph(name).await?;
+        *graph_replicas(&mut g.data["spec"], service).with_context(|| {
+            format!("DynamoGraphDeployment {name} has no replicas for service {service}")
+        })? = n.into();
+        api.replace(name, &PostParams::default(), &g)
             .await
             .with_context(|| format!("setting DynamoGraphDeployment {name}/{service} to {n}"))?;
         Ok(())
     }
+}
+
+/// The replica count of one service in a graph's spec: `components[]` by name in
+/// `v1beta1`, `services.<name>` in `v1alpha1`.
+fn graph_replicas<'a>(
+    spec: &'a mut serde_json::Value,
+    service: &str,
+) -> Option<&'a mut serde_json::Value> {
+    if spec["components"].is_array() {
+        return spec["components"]
+            .as_array_mut()?
+            .iter_mut()
+            .find(|c| c["name"] == service)?
+            .get_mut("replicas");
+    }
+    spec.get_mut("services")?
+        .get_mut(service)?
+        .get_mut("replicas")
 }
 
 impl Adapter for Deployments {
@@ -369,6 +393,23 @@ impl Adapter for Deployments {
             _ => bail!("unknown target {target}"),
         }
     }
+
+    async fn ready(&self, target: &str) -> Result<Option<i32>> {
+        if target.contains('/') {
+            return Ok(None);
+        }
+        let deployment = self
+            .api()
+            .get(target)
+            .await
+            .with_context(|| format!("deployment {target}"))?;
+        Ok(Some(
+            deployment
+                .status
+                .and_then(|s| s.ready_replicas)
+                .unwrap_or(0),
+        ))
+    }
 }
 
 impl Deployments {
@@ -394,6 +435,26 @@ impl Deployments {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_a_dynamo_service_in_either_api_version() {
+        let mut beta = serde_json::json!({"components": [
+            {"name": "Frontend", "replicas": 1}, {"name": "decode", "replicas": 2}]});
+        let mut alpha = serde_json::json!({"services": {"decode": {"replicas": 2}}});
+        for spec in [&mut beta, &mut alpha] {
+            assert_eq!(
+                graph_replicas(spec, "decode").and_then(|v| as_count(v)),
+                Some(2)
+            );
+            assert!(graph_replicas(spec, "encode").is_none());
+            *graph_replicas(spec, "decode").unwrap() = 3.into();
+            assert_eq!(
+                graph_replicas(spec, "decode").and_then(|v| as_count(v)),
+                Some(3)
+            );
+        }
+        assert_eq!(beta["components"][0]["replicas"], 1);
+    }
 
     #[test]
     fn finds_the_gpu_quota_of_one_flavor() {

@@ -440,6 +440,10 @@ plan_changes, or be a value inside a range the engineer allowed. The change is a
 latency is verified, and it is rolled back on a miss; you are told which. After a rollback no more \
 changes are accepted in this run. Without the engineer's approval every change is a dry run and you \
 are told what would have happened. Changes that free GPUs go before changes that use them.\n\n\
+A model the advice calls unmeasured cannot be sized. measure_capacity runs the engineer's load test \
+on one such model, once per run; it puts real load on that model, so use it only when the goal needs \
+that model sized, and its curve counts from the next run. If the evidence looks wrong or empty, \
+get_setup_checks says what this installation is missing and how to fix it.\n\n\
 The fleet evidence is from the start of the run; read_target and get_latency are live. Make the \
 fewest changes that meet the goal, and stop when the evidence does not support going further: not \
 acting is a valid result. Say briefly what you are about to do and why before each change. End by \
@@ -449,6 +453,14 @@ calling finish once.";
 struct TargetInput {
     /// A target exactly as the plan or the allowed ranges name it.
     target: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct MeasureInput {
+    /// A model exactly as the fleet report names it.
+    model: String,
+    /// The GPU type it runs on, exactly as the fleet report names it.
+    gpu_type: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -512,6 +524,14 @@ pub trait Hands {
     fn latency(&mut self) -> impl Future<Output = Result<String>>;
     /// What earlier runs did, as JSON.
     fn history(&mut self) -> impl Future<Output = Result<String>>;
+    /// Run the engineer's load test on one model and GPU type; returns the curve.
+    fn measure(&mut self, _model: &str, _gpu_type: &str) -> impl Future<Output = Result<String>> {
+        async { anyhow::bail!("the engineer configured no measurement command (--measure-cmd)") }
+    }
+    /// What this installation is missing, one entry per check.
+    fn checks(&mut self) -> impl Future<Output = Result<String>> {
+        async { Ok("[]".to_owned()) }
+    }
 }
 
 /// What the engineer allows beyond the planner's own changes.
@@ -568,6 +588,7 @@ struct Operator<'a, H> {
     planned: Vec<Step>,
     changes: Vec<Change>,
     halted: bool,
+    measured: bool,
 }
 
 impl<H: Hands> Operator<'_, H> {
@@ -708,6 +729,37 @@ impl<H: Hands> Operator<'_, H> {
                     .map(|v| v.to_string())
                     .map_err(|e| format!("{e:#}"))
             }
+            "measure_capacity" => {
+                let m = call
+                    .parse_input::<MeasureInput>()
+                    .map_err(|e| e.to_string())?;
+                if self.halted {
+                    return Err(
+                        "a change was rolled back or failed in this run: no load test now".into(),
+                    );
+                }
+                if self.measured {
+                    return Err("one measurement per run; this run has made its one".into());
+                }
+                // The name reaches a command line: only a pair the metrics already show.
+                let seen = self
+                    .ev
+                    .samples
+                    .iter()
+                    .any(|s| s.model == m.model && s.gpu_type == m.gpu_type);
+                if !seen {
+                    return Err(format!(
+                        "{} on {} is not in the fleet report",
+                        m.model, m.gpu_type
+                    ));
+                }
+                self.measured = true;
+                self.hands
+                    .measure(&m.model, &m.gpu_type)
+                    .await
+                    .map_err(|e| format!("{e:#}"))
+            }
+            "get_setup_checks" => self.hands.checks().await.map_err(|e| format!("{e:#}")),
             "get_latency" => self.hands.latency().await.map_err(|e| format!("{e:#}")),
             "get_history" => self.hands.history().await.map_err(|e| format!("{e:#}")),
             _ => read_only(call, self.ev)
@@ -733,6 +785,12 @@ fn operator_tools(params: MessageCreateParams) -> MessageCreateParams {
         ))
         .add_tool(BetaTool::strict_for_type::<NoInput>("get_history").description(
             "What earlier runs changed and how each change went, most recent last.",
+        ))
+        .add_tool(BetaTool::strict_for_type::<MeasureInput>("measure_capacity").description(
+            "Run the engineer's stepped load test on one model and GPU type from the fleet report and get its capacity curve. Puts real load on that model for several minutes. Once per run. A dry run without approval.",
+        ))
+        .add_tool(BetaTool::strict_for_type::<NoInput>("get_setup_checks").description(
+            "What this installation has and lacks: Prometheus, GPU metrics, model server metrics, the latency bucket, cluster access. Each failed check says how to fix it.",
         ))
         .add_tool(BetaTool::strict_for_type::<Finish>("finish").description(
             "End the run with your report. Call once, last.",
@@ -785,6 +843,7 @@ pub async fn operate<H: Hands>(
         planned: Vec::new(),
         changes: Vec::new(),
         halted: false,
+        measured: false,
     };
     let mut transcript = Vec::new();
     let mut note = |e: Entry, transcript: &mut Vec<Entry>| {
@@ -1129,6 +1188,27 @@ mod tests {
         async fn history(&mut self) -> Result<String> {
             Ok("[]".into())
         }
+        async fn measure(&mut self, model: &str, gpu_type: &str) -> Result<String> {
+            Ok(format!("measured {model} on {gpu_type}"))
+        }
+    }
+
+    #[tokio::test]
+    async fn measures_only_a_model_the_metrics_show_and_only_once() {
+        let (op, _) = operated(
+            &[
+                r#"measure_capacity {"model":"hot; echo x","gpu_type":"A100"}"#,
+                r#"measure_capacity {"model":"hot","gpu_type":"A100"}"#,
+                r#"measure_capacity {"model":"hot","gpu_type":"A100"}"#,
+                FINISH,
+            ],
+            false,
+        )
+        .await;
+        let out = outputs(&op);
+        assert!(!out[0].0 && out[0].1.contains("not in the fleet report"));
+        assert_eq!(out[1], (true, "measured hot on A100"));
+        assert!(!out[2].0 && out[2].1.contains("one measurement per run"));
     }
 
     async fn operated(calls: &[&str], fail: bool) -> (Operation, Vec<Step>) {

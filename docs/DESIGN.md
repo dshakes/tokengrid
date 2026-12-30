@@ -1,7 +1,7 @@
 # Design: a decision plane for inference
 
-Diagrams: [index.html](index.html).
-Status: stages 0 and 1 built and tested against a simulated cluster. Nothing has run on a real fleet.
+Site: <https://dshakes.github.io/tokengrid/>. Docs: <https://dshakes.github.io/tokengrid/docs.html>. Components, one run step by step and the data model: <https://dshakes.github.io/tokengrid/architecture.html>.
+Status: every stage has a first cut that runs in a lab with simulated GPUs. Nothing has run on real GPUs.
 
 ## Thesis
 
@@ -10,27 +10,10 @@ sleep and wake, batch gateways. It has no single place that measures all of it
 and decides across it. This project is that place. It owns no request path and
 replaces none of those systems.
 
-```mermaid
-flowchart TB
-  subgraph OPERATE[Operate: agents]
-    A1[measure] --- A2[capacity] --- A3[incident] --- A4[onboarding]
-  end
-  subgraph DECIDE[Decide]
-    P[portfolio planner] --- R[routing policy] --- Q[quality gate] --- F[forecast] --- T[twin replay]
-  end
-  subgraph TRUTH[Truth: the measured model]
-    C[capacity curves] --- E[eval scores] --- M[prices, limits, reliability]
-  end
-  subgraph ACT[Act: adapters]
-    L[llm-d] --- K[Kueue] --- S[sleep/wake] --- B[batch gateway] --- D[Dynamo] --- G[gateways] --- V[providers]
-  end
-  OPERATE -->|proposals| DECIDE
-  TRUTH --> DECIDE
-  DECIDE -->|plans| ACT
-  ACT -->|evidence| TRUTH
-  X[apps → gateway → llm-d router → model servers]:::path
-  classDef path stroke-dasharray: 5 5
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/how-dark.svg">
+  <img src="assets/how-light.svg" alt="Tokengrid observes, measures, decides and acts on the gateway, router, model servers and batch queue, which keep serving without it" width="100%">
+</picture>
 
 ## Rules that do not bend
 
@@ -46,19 +29,12 @@ flowchart TB
 
 ## Event flow
 
-```mermaid
-flowchart LR
-  O[OTLP · Prometheus · K8s watch · provider usage] --> I[Ingest<br/>async, streaming]
-  I --> EL[(Event log<br/>append-only)]
-  EL --> TS[(Truth store)]
-  EL --> PL[Planner]
-  EL --> AG[Agents]
-  EL --> AU[Audit<br/>hash-chained]
-  PL --> AC[Adapters]
-  AC -->|result events| EL
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/events-dark.svg">
+  <img src="assets/events-light.svg" alt="Sources become samples; the planner and agent choose; the gate allows; adapters apply and verify; every proposal and result is written to a hash-chained journal" width="100%">
+</picture>
 
-Event types: `observed`, `measured`, `proposed`, `approved`, `applied`, `verified`, `rolled_back`.
+Journal events today: `proposed`, `applied`, `verified`, `rolled_back`, and each agent run's full transcript.
 
 ## llm-d first
 
@@ -83,23 +59,10 @@ roll_back(change id)
 
 ## One decision, end to end
 
-```mermaid
-sequenceDiagram
-  participant Ag as Agent
-  participant Tw as Twin
-  participant Po as Policy
-  participant Ad as Adapter (llm-d)
-  participant Fl as Fleet
-  Ag->>Ag: hypothesis: tail models can share two L40S
-  Ag->>Fl: benchmark and eval on idle GPUs
-  Fl-->>Ag: capacity curve, eval scores
-  Ag->>Tw: proposed plan
-  Tw-->>Po: replay of 7 days: gain, risk
-  Po-->>Ad: allowed at this autonomy level
-  Ad->>Fl: canary apply
-  Fl-->>Ad: latency target held
-  Ad->>Fl: full apply (or roll back)
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/loop-dark.svg">
+  <img src="assets/loop-light.svg" alt="Goal, agent, gate, apply, verify, journal; each result returns to the agent" width="100%">
+</picture>
 
 The whole sequence is one OpenTelemetry trace. Agent steps use the generative-AI
 span conventions; the same data is served over MCP.
@@ -115,19 +78,16 @@ span conventions; the same data is served over MCP.
 
 ## Availability
 
-```mermaid
-flowchart TB
-  subgraph Hub[Hub: three replicas]
-    H1[leader by Lease] --- H2[(Postgres HA)] --- H3[(event log ×3)]
-  end
-  S1[Site controller · EKS us-east] -->|gRPC stream, mTLS| Hub
-  S2[Site controller · EKS eu-west] -->|gRPC stream, mTLS| Hub
-  S3[Site controller · other] -->|gRPC stream, mTLS| Hub
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/sites-dark.svg">
+  <img src="assets/sites-light.svg" alt="Place reads both clusters and writes one plan each; each cluster applies its own plan and the gateway weights move the traffic" width="100%">
+</picture>
+
+This is what runs today, and what `lab/xc.sh` checks with two clusters. A hub that pushes plans to sites over gRPC is planned, not built.
 
 | Failure | Effect |
 |---|---|
-| Hub down | Sites keep the last plan |
+| No new plan files | Sites keep the last plan |
 | Site controller down | llm-d keeps routing on current settings |
 | Bad plan | Canary fails verify and rolls back |
 | Agent model unavailable | Planner and policy run without it; no new hypotheses |
@@ -180,7 +140,7 @@ one binary with none of them.
 - Buying advice uses observed history only, not the forecast.
 - The forecast cannot see a first-ever burst. The backtest reports it as a regression, and the gate then refuses to sleep that model.
 - Lowering a Kueue quota does not evict jobs already admitted, so a woken model can wait for a GPU a batch job still holds.
-- The Dynamo adapter is checked against a stand-in resource type with no operator behind it.
+- The Dynamo adapter is checked against the real 1.4.2 operator with Dynamo's mocker engine, not against Dynamo serving on GPUs.
 - Changing an llm-d scorer weight restarts the endpoint picker.
 - Replay uses a flat capacity ceiling per GPU with no queueing; llm-d's simulator is the intended replacement.
 - The stage 0 Prometheus path is untested against a live cluster; label names vary.

@@ -1,0 +1,56 @@
+[
+ [
+  "Observe",
+  "Where reserved GPU-hours go, one or several clusters",
+  "lab, CI",
+  "Per-cluster breakdown"
+ ],
+ [
+  "Measure",
+  "Capacity curve per model and GPU type",
+  "lab",
+  "Real GPUs"
+ ],
+ [
+  "Advise",
+  "Replicas from forecast demand; replay; backtest",
+  "lab, CI",
+  "A learned forecast; llm-d's simulator as the twin"
+ ],
+ [
+  "Act on GPUs",
+  "Replicas, sleep and wake, Kueue quota, llm-d scorer weights, Dynamo service replicas; verify and roll back",
+  "lab, CI; Dynamo against the real 1.4.2 operator with its mocker engine",
+  "Waking on a request nobody forecast; Dynamo serving on GPUs"
+ ],
+ [
+  "Providers",
+  "Cheapest-first split, applied to a LiteLLM gateway",
+  "lab, CI",
+  "Reading provider usage and errors"
+ ],
+ [
+  "Global",
+  "Placement across clusters and GPU types; what to reserve",
+  "lab with two clusters: measured, placed, applied, traffic moved",
+  "Cover for losing a cluster; a hub that pushes plans"
+ ],
+ [
+  "Agent",
+  "Operates toward a goal, one gated and verified change at a time; reads its earlier runs; can run your load test; answers questions",
+  "lab, live runs: a rollback, a two-cycle continuous run, its own load test, and a run from inside the cluster; the gate in unit tests",
+  "Continuous mode run for days; one agent run across clusters"
+ ],
+ [
+  "Deploy",
+  "Non-root image pinned by digest, Helm chart, least-privilege RBAC, runs as a controller in the cluster",
+  "lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI",
+  "A published image and chart (built when a release is tagged)"
+ ],
+ [
+  "Records",
+  "Hash-chained journal, OpenTelemetry traces, MCP server",
+  "lab",
+  "A replicated event log"
+ ]
+]

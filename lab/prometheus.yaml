@@ -64,3 +64,11 @@ spec:
           ports: [{ containerPort: 9090 }]
           volumeMounts: [{ name: config, mountPath: /etc/prometheus }]
       volumes: [{ name: config, configMap: { name: prometheus } }]
+---
+# So anything in the cluster, the Tokengrid chart included, reaches it as http://prometheus:9090.
+apiVersion: v1
+kind: Service
+metadata: { name: prometheus, namespace: lab }
+spec:
+  selector: { app: prometheus }
+  ports: [{ port: 9090 }]

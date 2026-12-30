@@ -24,7 +24,8 @@ out = {k: load(f) for k, f in {
     "report": "report.json", "advice": "advice.json", "ask": "ask.json", "backtest": "backtest.json", "runAgent": "run-agent.json",
     "runWake": "run-wake.json", "place": "place.json", "tune": "tune.json", "start": "start.txt",
     "set": "set.json", "route": "route.json", "series": "series.json", "journal": "journal.json",
-    "notes": "notes.json", "operate": "operate.json"}.items()}
+    "notes": "notes.json", "operate": "operate.json",
+    "status": "status.json", "caught": "caught.json", "facts": "facts.json"}.items()}
 
 if journals:
     out["journal"] = [json.loads(l) for j in journals for l in pathlib.Path(j).read_text().splitlines() if l.strip()]
@@ -37,6 +38,12 @@ if prom:
         result = json.load(r)["data"]["result"]
     out["series"] = {s["metric"]["model_name"]: [[int(t), round(float(v), 2)] for t, v in s["values"]] for s in result}
     (here / "series.json").write_text(json.dumps(out["series"]))
+# The README's status table is this same data, so the site and the README cannot drift.
+readme = here.parent.parent / "README.md"
+text = readme.read_text()
+start, end = text.index("<!-- status:start"), text.index("<!-- status:end -->")
+table = "| Piece | Today | Checked in | Not yet |\n|---|---|---|---|\n" + "".join("| " + " | ".join(r) + " |\n" for r in out["status"])
+readme.write_text(text[:text.index("-->", start) + 4] + table + text[end:])
 out["recorded"] = time.strftime("%Y-%m-%d", time.gmtime())
 (here / "run.js").write_text("window.TG = " + json.dumps(out, separators=(",", ":")) + ";\n")
 print("bundled:", ", ".join(k for k, v in out.items() if v))

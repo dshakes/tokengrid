@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use tokengrid::apply::Adapter as _;
 use tokengrid::apply::{Step, Verifier};
@@ -249,6 +249,12 @@ enum Source {
         /// As for `apply`.
         #[arg(long, value_name = "MODEL=TARGET")]
         target: Vec<String>,
+        /// Let the agent measure a model it cannot size: a program run as
+        /// `PROGRAM <model> <gpu_type>` that load-tests it and prints the capacity curve
+        /// (as `tokengrid curve` does). Once per run, only with `--approve`, and the
+        /// curve is saved to `--curves`. See `lab/measure.sh`.
+        #[arg(long, value_name = "PROGRAM")]
+        measure_cmd: Option<PathBuf>,
         #[command(flatten)]
         act: Act,
     },
@@ -595,6 +601,12 @@ async fn run_tune(
     Ok(ok)
 }
 
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
 /// The operator agent's hands: the planner, the cluster, verification, the journal.
 struct ClusterHands<'a> {
     cluster: &'a k8s::Deployments,
@@ -603,6 +615,11 @@ struct ClusterHands<'a> {
     targets: &'a [String],
     journal: Option<&'a std::path::Path>,
     approve: bool,
+    /// The engineer's load test, and where its curves go.
+    measure_cmd: Option<&'a std::path::Path>,
+    curves: Option<&'a std::path::Path>,
+    /// Load test windows, so later cycles do not read the test as demand.
+    tested: &'a mut Vec<(i64, i64)>,
 }
 
 impl agent::Hands for ClusterHands<'_> {
@@ -655,6 +672,59 @@ impl agent::Hands for ClusterHands<'_> {
     }
 
     /// The last few journal entries, cut down to what was changed and how it went.
+    async fn measure(&mut self, model: &str, gpu_type: &str) -> Result<String> {
+        let (Some(cmd), Some(dir)) = (self.measure_cmd, self.curves) else {
+            bail!("the engineer configured no measurement: it needs --measure-cmd and --curves");
+        };
+        if !self.approve {
+            return Ok(format!(
+                "dry run, not approved: would run the load test on {model} ({gpu_type})"
+            ));
+        }
+        let start = now();
+        // ponytail: blocks this single-purpose process for the length of the test.
+        // No shell: the two names are arguments, and the agent may only name a pair the metrics show.
+        let out = std::process::Command::new(cmd)
+            .args([model, gpu_type])
+            .output()
+            .with_context(|| format!("running {}", cmd.display()))?;
+        self.tested.push((start, now()));
+        if !out.status.success() {
+            bail!(
+                "the load test failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+                    .lines()
+                    .last()
+                    .unwrap_or("no output")
+            );
+        }
+        let curve: curve::Curve = serde_json::from_slice(&out.stdout)
+            .context("the measurement command must print one capacity curve as JSON")?;
+        ensure!(
+            curve.model == model && curve.gpu_type == gpu_type,
+            "the measurement command returned a curve for {} on {}",
+            curve.model,
+            curve.gpu_type
+        );
+        let name: String = format!("{model}-{gpu_type}")
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        std::fs::write(dir.join(format!("{name}.json")), &out.stdout)?;
+        Ok(serde_json::json!({
+            "capacity_tokens_per_sec": curve.capacity_tokens_per_sec,
+            "lower_bound": curve.lower_bound,
+            "note": "saved; advice uses it from the next run",
+        })
+        .to_string())
+    }
+
+    async fn checks(&mut self) -> Result<String> {
+        Ok(serde_json::to_string(
+            &checks(&self.act.prom, &self.act.ttft, Some(&self.act.namespace)).await,
+        )?)
+    }
+
     async fn history(&mut self) -> Result<String> {
         let Some(path) = self.journal.filter(|p| p.exists()) else {
             return Ok("[]".to_owned());
@@ -968,28 +1038,53 @@ async fn run_route(
     execute(steps, &[], &cluster, act, journal).await
 }
 
+/// One check of what Tokengrid needs: for a person (`doctor`) or the agent.
+#[derive(serde::Serialize)]
+struct Check {
+    name: String,
+    required: bool,
+    ok: bool,
+    /// What to do about it; empty when it passed.
+    fix: String,
+}
+
 /// One line per check; returns whether every required check passed.
 async fn doctor(url: &str, ttft: &str, namespace: Option<&str>) -> bool {
+    let all = checks(url, ttft, namespace).await;
+    for c in &all {
+        let mark = match (c.ok, c.required) {
+            (true, _) => "ok  ",
+            (false, true) => "FAIL",
+            (false, false) => "skip",
+        };
+        let detail = if c.ok {
+            String::new()
+        } else {
+            format!("  -> {}", c.fix)
+        };
+        println!("[{mark}] {}{detail}", c.name);
+    }
+    all.iter().all(|c| c.ok || !c.required)
+}
+
+async fn checks(url: &str, ttft: &str, namespace: Option<&str>) -> Vec<Check> {
     let count = async |query: String| {
         prom::instant(url, &query)
             .await
             .map(|v| v.first().copied().unwrap_or(0.0))
     };
-    let mut ok = true;
+    let mut all = Vec::new();
     let mut line = |required: bool, name: &str, result: Result<bool>, fix: &str| {
-        let (mark, detail) = match &result {
-            Ok(true) => ("ok  ", String::new()),
-            Ok(false) => (
-                if required { "FAIL" } else { "skip" },
-                format!("  -> {fix}"),
-            ),
-            Err(e) => (
-                if required { "FAIL" } else { "skip" },
-                format!("  -> {e:#}. {fix}"),
-            ),
-        };
-        ok &= !required || matches!(result, Ok(true));
-        println!("[{mark}] {name}{detail}");
+        all.push(Check {
+            name: name.to_owned(),
+            required,
+            ok: matches!(result, Ok(true)),
+            fix: match &result {
+                Ok(true) => String::new(),
+                Ok(false) => fix.to_owned(),
+                Err(e) => format!("{e:#}. {fix}"),
+            },
+        });
     };
     line(
         true,
@@ -1045,7 +1140,7 @@ async fn doctor(url: &str, ttft: &str, namespace: Option<&str>) -> bool {
         Ok(key),
         "run `ant auth login` or set ANTHROPIC_API_KEY",
     );
-    ok
+    all
 }
 
 fn show(r: &Report) {
@@ -1221,14 +1316,10 @@ async fn run(cli: &Cli) -> Result<u8> {
             allow,
             batch_quota,
             target,
+            measure_cmd,
             act,
         } => {
-            let curves = cli
-                .curves
-                .as_deref()
-                .map(curve::load_dir)
-                .transpose()?
-                .unwrap_or_default();
+            let mut tested = cli.exclude_window.clone();
             let gate = agent::Gate {
                 ranges: allow.iter().map(|a| range(a)).collect::<Result<_>>()?,
                 max_changes: *max_changes,
@@ -1242,9 +1333,16 @@ async fn run(cli: &Cli) -> Result<u8> {
             let mut approve = act.approve;
             loop {
                 let _cycle = trace::span("tokengrid.cycle", []);
+                // Read each cycle: the agent's own measurements land here.
+                let curves = cli
+                    .curves
+                    .as_deref()
+                    .map(curve::load_dir)
+                    .transpose()?
+                    .unwrap_or_default();
                 let samples = drop_windows(
                     prom::samples(std::slice::from_ref(&act.prom), *hours, &act.ttft).await?,
-                    &cli.exclude_window,
+                    &tested,
                 );
                 let evidence = agent::Evidence {
                     samples: &samples,
@@ -1259,6 +1357,9 @@ async fn run(cli: &Cli) -> Result<u8> {
                     targets: target,
                     journal: cli.journal.as_deref(),
                     approve,
+                    measure_cmd: measure_cmd.as_deref(),
+                    curves: cli.curves.as_deref(),
+                    tested: &mut tested,
                 };
                 let op = agent::operate(
                     &client, &evidence, goal, &gate, &mut hands, limits, show_entry,

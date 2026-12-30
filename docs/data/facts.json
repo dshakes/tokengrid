@@ -1,0 +1,36 @@
+{
+ "rollback": "Live drill: told to run an overloaded model on one replica, its change was **rolled back**, it got no further change, and the next cycle was a **dry run**.",
+ "dynamo": "Against the real Dynamo 1.4.2 operator with Dynamo's GPU-free mocker engine: `decode` 1 → 2 was applied, the operator started the second worker, and the change was verified.",
+ "dynamoShort": "Dynamo **1.4.2** operator, mocker engine, no GPU · `decode` **1 → 2**, verified",
+ "xc": "L40S measured **410** tokens/s at $0.80/h, L4 **100** at $0.30/h, so L40S is cheaper per token. Replicas: east **2 → 1**, west **1 → 0**, each step verified.",
+ "xcDoc": "The same model measured 410 tokens/s on a simulated L40S and 100 on a simulated L4. At $0.80 and $0.30 an hour the L40S is cheaper per token, so the plan sent everything east: requests per minute went from 157 : 157 to 427 : 0, the east copy went from 2 replicas to 1, the west copy to 0, and each step was verified. `lab/xc.sh` repeats it.",
+ "viz": {
+  "xc": [
+   [
+    "east · L40S",
+    157,
+    427
+   ],
+   [
+    "west · L4",
+    157,
+    0
+   ]
+  ],
+  "route": [
+   [
+    "provider-a (cheaper)",
+    16,
+    47
+   ],
+   [
+    "provider-b",
+    16,
+    0
+   ]
+  ]
+ },
+ "soak": "55-minute soak, one burst every 40 minutes: asleep **31** of 54 minutes, woken **11 minutes** before the burst, **0** of 5 requests failed.",
+ "soakDoc": "A model used for one minute in every 40 was left to the controller for 55 minutes. It slept at 15:25, was woken at 15:45 ahead of the 15:56 burst, and slept again at 16:05: asleep 31 of 54 minutes, 0 of 5 requests failed. It also slept and woke once in its first three minutes before settling. A 20-minute period is never slept, because the forecast's slack covers the whole period. `lab/soak.sh` repeats it.",
+ "measure": "The agent can run this itself: told that `tail-a` had no curve, it ran the load test, got **214** tokens/s on L40S, saved the curve and changed nothing else (6 turns, 27,075 tokens)."
+}

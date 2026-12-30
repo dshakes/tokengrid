@@ -1,5 +1,5 @@
 target/
-lab/.kubeconfig
+lab/.kubeconfig*
 lab/.cache/
 .ruff_cache/
 __pycache__/

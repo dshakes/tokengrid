@@ -1,0 +1,46 @@
+image:
+  repository: ghcr.io/dshakes/tokengrid
+  # Defaults to v<appVersion>. Pin a digest in production: repository@sha256:...
+  tag: ""
+
+# Where the fleet's metrics are.
+prometheus: http://prometheus:9090
+
+# false: print each cycle's plan and change nothing. true: act.
+approve: false
+
+# Seconds between cycles.
+interval: 300
+
+# Give the operator agent a goal in plain words instead of running the plain
+# controller. Needs the Claude API key in the Secret named below.
+goal: ""
+claudeSecret: tokengrid-claude
+
+# Options placed before the command, for example ["--forecast-mins=15"].
+globalArgs: []
+# Options placed after the command, for example ["--batch-quota=batch/a100=A100"].
+args: []
+
+rbac:
+  # llm-d endpoint picker scorer weights live in a ConfigMap. Kubernetes cannot
+  # narrow this to one object, so it covers every ConfigMap in the namespace.
+  configmaps: true
+  # Dynamo graph services.
+  dynamo: true
+  # Kueue ClusterQueue quotas are cluster-scoped; needed only with --batch-quota.
+  kueue: false
+
+# Capacity curves (the JSON files `tokengrid curve` writes), as a ConfigMap. Without them the
+# controller has nothing to size replicas on and proposes no change:
+#   kubectl create configmap tokengrid-curves --from-file=curves/
+curves:
+  configMap: ""
+
+# The journal. Name a PersistentVolumeClaim to keep it across restarts.
+journal:
+  persistentVolumeClaim: ""
+
+resources:
+  requests: { cpu: 50m, memory: 64Mi }
+  limits: { memory: 256Mi }

@@ -1,18 +1,19 @@
 # Tokengrid as a site controller in one namespace, with only the access it uses.
 #
 #   kubectl -n <your models> apply -f deploy/tokengrid.yaml
+#   helm -n <your models> install tokengrid deploy/chart        # the same, with values
 #
 # As shipped it only proposes: it prints each cycle's plan and changes nothing.
-# Add --approve to the args when you want it to act. To give it a goal instead,
-# replace the args with `operate "<goal>" --every 600 ...` and provide the
-# Claude API key in a Secret named tokengrid-claude (key ANTHROPIC_API_KEY).
+# Set approve=true (or add --approve to the args) when you want it to act. To give
+# it a goal instead, set goal="<goal>" and provide the Claude API key in a Secret
+# named tokengrid-claude (key ANTHROPIC_API_KEY).
 #
-# Kueue quotas are cluster-scoped: the ClusterRole below is needed only with
-# --batch-quota, and its binding names the namespace the controller runs in.
+# This file is generated from deploy/chart; CI fails if the two differ.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: tokengrid
+
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -40,6 +41,7 @@ rules:
   - apiGroups: [nvidia.com]
     resources: [dynamographdeployments]
     verbs: [get, update]
+
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -52,6 +54,7 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: tokengrid
+
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -79,9 +82,9 @@ spec:
           args:
             - --journal=/var/lib/tokengrid/journal.jsonl
             - run
+            - --interval=300
             - --namespace=$(NAMESPACE)
             - --prom=http://prometheus:9090
-            - --interval=300
           env:
             - name: NAMESPACE
               valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
@@ -92,8 +95,11 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
           resources:
-            requests: { cpu: 50m, memory: 64Mi }
-            limits: { memory: 256Mi }
+            limits:
+              memory: 256Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
           volumeMounts:
             - { name: state, mountPath: /var/lib/tokengrid }
       volumes:
