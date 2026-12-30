@@ -12,10 +12,18 @@ WAIT="${WAIT:-600}"
 kubectl -n lab port-forward deploy/prometheus 19090:9090 >/dev/null 2>&1 &
 PF=$!; trap 'kill $PF 2>/dev/null' EXIT
 mkdir -p lab/.cache
-echo "collecting ${WAIT}s of data"; sleep "$WAIT"
+# Count only steps in which the load generator was already running: wait until the hot
+# model is serving, then one full five-minute lookback, before the window that is read.
+n=0
+until curl -sf http://127.0.0.1:19090/api/v1/query \
+    --data-urlencode 'query=sum(rate(vllm:generation_tokens_total{model_name="lab/hot"}[1m])) > 0' | grep -q '"value"'; do
+  n=$((n + 1)); [ "$n" -lt 120 ] || { echo "lab/hot never served a token" >&2; exit 1; }
+  sleep 5
+done
+echo "traffic seen; collecting $((300 + WAIT))s of data"; sleep $((300 + WAIT))
 # Onboarding check: everything the tool needs must be reachable in the lab.
 cargo run -q --release -- doctor --url http://127.0.0.1:19090 --ttft 1.0 --namespace lab
-cargo run -q --release -- --json prom --url http://127.0.0.1:19090 --hours 1 --ttft 0.25 > lab/.cache/e2e.json
+cargo run -q --release -- --json prom --url http://127.0.0.1:19090 --hours "$(awk "BEGIN { print $WAIT / 3600 }")" --ttft 0.25 > lab/.cache/e2e.json
 python3 - <<'PY'
 import json
 r = json.load(open("lab/.cache/e2e.json"))
