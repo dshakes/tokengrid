@@ -3,7 +3,7 @@
   "Observe",
   "Where reserved GPU-hours go, one or several clusters",
   "lab, CI; real A10G and T4 on AWS through the real DCGM exporter",
-  "Per-cluster breakdown"
+  "GPUs other than NVIDIA"
  ],
  [
   "Measure",
@@ -31,9 +31,9 @@
  ],
  [
   "Global",
-  "Placement across clusters and GPU types; what to reserve",
+  "Placement across clusters and GPU types, with optional cover for losing a cluster; what to reserve",
   "lab with two clusters: measured, placed, applied, traffic moved; the fleet agent run from the chart as an in-cluster hub",
-  "Cover for losing a cluster"
+  "A solver in place of the greedy placement"
  ],
  [
   "Agent",

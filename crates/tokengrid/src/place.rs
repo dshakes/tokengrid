@@ -4,9 +4,11 @@
 //! workload for it has run: Tokengrid scales what is there, it creates nothing.
 //! Each model's expected demand goes to its cheapest slots per token first.
 //!
-//! ponytail: greedy, largest model first, one GPU per replica, and no cover for
-//! losing a cluster. A solver replaces this when the greedy answer is shown to
-//! cost more than the solved one.
+//! With `cover`, each model also keeps enough capacity outside any one cluster to
+//! carry its demand if that cluster is lost.
+//!
+//! ponytail: greedy, largest model first, one GPU per replica. A solver replaces
+//! this when the greedy answer is shown to cost more than the solved one.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -25,6 +27,10 @@ pub struct Placement {
     pub weights: BTreeMap<String, BTreeMap<String, u32>>,
     /// Tokens per second that no measured slot had room for.
     pub unplaced: BTreeMap<String, f64>,
+    /// With cover asked for: tokens per second each model would still lose with its
+    /// largest cluster gone, because no other cluster had a slot with room.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub uncovered: BTreeMap<String, f64>,
     pub hourly_cost_now: f64,
     pub hourly_cost_placed: f64,
 }
@@ -38,6 +44,8 @@ fn split(name: &str) -> (&str, &str) {
 type Slot<'a> = (&'a str, &'a str, &'a str);
 
 /// `prices` is the hourly cost of one GPU by type; a missing type costs 1.
+/// `cover` keeps each model's demand (without headroom) servable with any one
+/// cluster gone.
 #[must_use]
 #[allow(
     clippy::too_many_lines,
@@ -51,6 +59,7 @@ pub fn place(
     prices: &BTreeMap<String, f64>,
     headroom: f64,
     forecast: Option<Forecast>,
+    cover: bool,
 ) -> Placement {
     let latest = samples.iter().map(|s| s.ts).max().unwrap_or(0);
     let first = samples.iter().map(|s| s.ts).min().unwrap_or(0);
@@ -123,6 +132,7 @@ pub fn place(
 
     let mut proposed: BTreeMap<Slot, Option<usize>> = BTreeMap::new();
     let mut unplaced = BTreeMap::new();
+    let mut uncovered = BTreeMap::new();
     for (model, d) in &order {
         let mut ranked = models[model].clone();
         if !movable(model, *d) {
@@ -137,7 +147,7 @@ pub fn place(
                 .then(a.cmp(b))
         });
         let mut left = d * (1.0 + headroom);
-        for slot in ranked {
+        for slot in ranked.clone() {
             let room = free.entry((slot.0, slot.2)).or_default();
             let n = match capacity(&slot) {
                 Some(c) if left > 1e-9 => {
@@ -154,12 +164,49 @@ pub fn place(
         if left > 1e-9 {
             unplaced.insert((*model).to_owned(), left);
         }
+        // Cover: add replicas, cheapest per token first, outside whichever cluster
+        // holds the most, until the rest can carry the demand without it.
+        loop {
+            if !cover || *d <= 0.0 {
+                break;
+            }
+            let mut by_cluster: BTreeMap<&str, f64> = BTreeMap::new();
+            for slot in &ranked {
+                if let (Some(Some(n)), Some(c)) = (proposed.get(slot), capacity(slot)) {
+                    *by_cluster.entry(slot.0).or_default() += *n as f64 * c;
+                }
+            }
+            let total: f64 = by_cluster.values().sum();
+            let Some((worst, most)) = by_cluster
+                .iter()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .map(|(c, v)| (*c, *v))
+            else {
+                break;
+            };
+            let short = d - (total - most);
+            if short <= 1e-9 {
+                break;
+            }
+            let Some(slot) = ranked.iter().find(|s| {
+                s.0 != worst
+                    && capacity(s).is_some()
+                    && free.get(&(s.0, s.2)).is_some_and(|r| *r > 0)
+            }) else {
+                uncovered.insert((*model).to_owned(), short);
+                break;
+            };
+            *free.entry((slot.0, slot.2)).or_default() -= 1;
+            let n = proposed.entry(*slot).or_insert(Some(0));
+            *n = Some(n.unwrap_or(0) + 1);
+        }
     }
 
     let mut out = Placement {
         clusters: BTreeMap::new(),
         weights: BTreeMap::new(),
         unplaced,
+        uncovered,
         hourly_cost_now: 0.0,
         hourly_cost_placed: 0.0,
     };
@@ -287,6 +334,7 @@ mod tests {
             &prices,
             0.0,
             None,
+            false,
         );
         assert_eq!(to(&p, "", "m", "L40S"), (1, Some(2)));
         assert_eq!(to(&p, "", "m", "A100"), (2, Some(1)));
@@ -309,6 +357,7 @@ mod tests {
             &BTreeMap::new(),
             0.0,
             None,
+            false,
         );
         assert_eq!(to(&p, "east", "m", "A100"), (2, Some(2)));
         assert_eq!(to(&p, "west", "m", "A100"), (2, Some(0)));
@@ -324,6 +373,41 @@ mod tests {
     }
 
     #[test]
+    fn cover_keeps_the_demand_servable_with_any_one_cluster_gone() {
+        // 300 tokens/s, GPUs rated 200. East is cheaper and has four; west has two.
+        let gpus = [
+            "east/n/0", "east/n/1", "east/n/2", "east/n/3", "west/n/0", "west/n/1",
+        ];
+        let s: Vec<Sample> = gpus
+            .iter()
+            .map(|g| {
+                let t = if g.starts_with("east") {
+                    "L40S"
+                } else {
+                    "A100"
+                };
+                sample(g, t, "m", 15_000.0)
+            })
+            .collect();
+        let curves = [curve("m", "L40S", 200.0), curve("m", "A100", 200.0)];
+        let prices: BTreeMap<String, f64> =
+            [("L40S".to_owned(), 1.0), ("A100".to_owned(), 2.0)].into();
+        let plain = place(&s, &curves, &prices, 0.0, None, false);
+        assert_eq!(to(&plain, "east", "m", "L40S"), (4, Some(2)));
+        assert_eq!(to(&plain, "west", "m", "A100"), (2, Some(0)));
+        // Covered: west alone must carry 300, so it keeps both of its GPUs.
+        let covered = place(&s, &curves, &prices, 0.0, None, true);
+        assert_eq!(to(&covered, "east", "m", "L40S"), (4, Some(2)));
+        assert_eq!(to(&covered, "west", "m", "A100"), (2, Some(2)));
+        assert!(covered.uncovered.is_empty());
+        assert_eq!(covered.weights["m"]["east"], 50);
+        // One GPU fewer in west (so 250 tokens/s): it can carry 200, and the plan says so.
+        let p = place(&s[..5], &curves, &prices, 0.0, None, true);
+        assert_eq!(to(&p, "west", "m", "A100"), (1, Some(1)));
+        assert!((p.uncovered["m"] - 50.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn an_unmeasured_model_keeps_its_gpus_and_reports_what_did_not_fit() {
         // `u` has no curve and holds one of two GPUs; `m` needs two and gets one.
         let s = vec![
@@ -336,6 +420,7 @@ mod tests {
             &BTreeMap::new(),
             0.0,
             None,
+            false,
         );
         assert_eq!(to(&p, "", "u", "A100"), (1, None));
         assert_eq!(to(&p, "", "m", "A100"), (1, Some(1)));

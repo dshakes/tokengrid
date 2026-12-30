@@ -13,6 +13,7 @@ use tokengrid::{
 /// Read-only audit of where reserved GPU-hours go and what they produce.
 #[derive(Parser)]
 #[command(version, about)]
+#[allow(clippy::struct_excessive_bools)] // command-line switches
 struct Cli {
     #[command(subcommand)]
     source: Source,
@@ -34,6 +35,11 @@ struct Cli {
     /// agent only proposes; with `run --approve` its checked proposal is then applied.
     #[arg(long, global = true)]
     agent: bool,
+    /// For `place` and `operate-fleet`: keep enough capacity outside any one cluster
+    /// to carry each model's demand if that cluster is lost. Costs GPUs; what cannot
+    /// be covered is listed as `uncovered`.
+    #[arg(long, global = true)]
+    survive_loss: bool,
     /// Hard ceiling on input plus output tokens for one agent run.
     #[arg(long, global = true, default_value_t = 150_000)]
     agent_max_tokens: i64,
@@ -1249,6 +1255,19 @@ impl Verifier for ReadyOnly {
     }
 }
 
+/// Whether the fast path may add a replica to `target`, now at `from`: at most
+/// `max_extra` above the lowest count it has found there.
+fn may_react(
+    base: &mut std::collections::BTreeMap<String, i32>,
+    target: &str,
+    from: i32,
+    max_extra: i32,
+) -> bool {
+    let floor = base.entry(target.to_owned()).or_insert(from);
+    *floor = (*floor).min(from);
+    from - *floor < max_extra
+}
+
 /// The fast path between cycles: one more replica where requests queue, and a wake
 /// for each `--wake-on` target whose query fires. Each target once per cycle.
 async fn react(
@@ -1280,9 +1299,7 @@ async fn react(
             let from = cluster.get(&target).await?;
             // Pods that are ready and still queueing would otherwise gain a replica
             // every cycle for as long as the regular cycle does not scale back.
-            let floor = base.entry(target.clone()).or_insert(from);
-            *floor = (*floor).min(from);
-            if from - *floor >= max_extra {
+            if !may_react(base, &target, from, max_extra) {
                 eprintln!("{target} is queueing but --react-max {max_extra} is reached");
                 reacted.insert(target);
                 continue;
@@ -1393,6 +1410,7 @@ fn placement(
         &prices,
         headroom,
         forecast(cli),
+        cli.survive_loss,
     ))
 }
 
@@ -1678,6 +1696,12 @@ fn show(r: &Report) {
     println!("\nby GPU type (tokens within target per GPU-hour):");
     for (k, v) in &r.by_gpu_type {
         println!("  {k:<28}{v:>12.0}");
+    }
+    if !r.by_cluster.is_empty() {
+        println!("\nby cluster (GPU-hours, share working, tokens within target per GPU-hour):");
+        for (k, (h, working, per)) in &r.by_cluster {
+            println!("  {k:<20}{h:>8.1} h {:>4.0}% {per:>12.0}", working * 100.0);
+        }
     }
     if !r.cold_models.is_empty() {
         println!("\nmodels holding GPUs while serving nothing (GPU-hours):");
@@ -2308,4 +2332,38 @@ async fn run(cli: &Cli) -> Result<u8> {
         show(&report);
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fast_path_stops_at_its_ceiling_and_resumes_after_a_scale_down() {
+        let mut base = std::collections::BTreeMap::new();
+        // Found at 1: may go to 2, then 3, then no further.
+        assert!(may_react(&mut base, "hot", 1, 2));
+        assert!(may_react(&mut base, "hot", 2, 2));
+        assert!(!may_react(&mut base, "hot", 3, 2));
+        // Another target has its own count.
+        assert!(may_react(&mut base, "mid", 3, 2));
+        // The regular cycle scaled it back: reacting is allowed again.
+        assert!(may_react(&mut base, "hot", 2, 2));
+        assert!(!may_react(&mut base, "hot", 1, 0));
+    }
+
+    #[test]
+    fn a_podmonitor_selects_the_model_server_by_its_labels_and_port() {
+        let mut m = k8s::ModelServer {
+            name: "hot".into(),
+            labels: [("app".to_owned(), "hot".to_owned())].into(),
+            port_name: Some("http".into()),
+            port: 8000,
+        };
+        let named = podmonitor("lab", &m);
+        assert!(named.contains("kind: PodMonitor") && named.contains("namespace: lab"));
+        assert!(named.contains(r#"matchLabels: { app: "hot" }"#) && named.contains("- port: http"));
+        m.port_name = None;
+        assert!(podmonitor("lab", &m).contains("- portNumber: 8000"));
+    }
 }

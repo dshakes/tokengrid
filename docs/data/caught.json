@@ -93,6 +93,6 @@
   "Found by review",
   "The fast path had no ceiling.",
   "Pods that were ready and still queueing would gain a replica every cycle, and it would add replicas to a Deployment an autoscaler owns.",
-  "At most `--react-max` above the count first found; autoscaled Deployments are skipped. A KEDA floor above its ceiling is refused before it is written."
+  "At most `--react-max` above the count first found (unit test); autoscaled Deployments are skipped (live drill in `lab/react.sh`). A floor above its ceiling is refused before it is written (unit test)."
  ]
 ]

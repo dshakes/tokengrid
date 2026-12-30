@@ -93,6 +93,10 @@ pub struct Report {
     pub slo_tokens_per_gpu_hour: f64,
     /// Tokens within target per GPU-hour, by GPU type.
     pub by_gpu_type: BTreeMap<String, f64>,
+    /// Per cluster, when the samples come from more than one:
+    /// (GPU-hours, share of them working, tokens within target per GPU-hour).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub by_cluster: BTreeMap<String, (f64, f64, f64)>,
     /// Models holding GPUs while serving nothing: (model, GPU-hours), largest first.
     pub cold_models: Vec<(String, f64)>,
     /// Rows with traffic and no latency data; counted as within target.
@@ -139,6 +143,7 @@ pub fn analyse(samples: &[Sample], light: f64) -> Report {
 
     let mut hours: BTreeMap<Bucket, f64> = Bucket::ALL.iter().map(|b| (*b, 0.0)).collect();
     let mut by_type: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+    let mut by_cluster: BTreeMap<&str, (f64, f64, f64)> = BTreeMap::new();
     let mut cold: HashMap<&str, f64> = HashMap::new();
     let (mut tokens, mut slo_tokens, mut unknown) = (0.0, 0.0, 0usize);
 
@@ -170,6 +175,18 @@ pub fn analyse(samples: &[Sample], light: f64) -> Report {
         let t = by_type.entry(&s.gpu_type).or_default();
         t.0 += step_hours;
         t.1 += good;
+        // A GPU is `cluster/node/index` when several clusters were read.
+        if s.gpu.matches('/').count() >= 2 {
+            let cluster = s.gpu.split('/').next().unwrap_or_default();
+            let c = by_cluster.entry(cluster).or_insert((0.0, 0.0, 0.0));
+            c.0 += step_hours;
+            c.1 += if bucket == Bucket::Working {
+                step_hours
+            } else {
+                0.0
+            };
+            c.2 += good;
+        }
     }
 
     let gpu_hours: f64 = hours.values().sum();
@@ -190,6 +207,10 @@ pub fn analyse(samples: &[Sample], light: f64) -> Report {
         by_gpu_type: by_type
             .into_iter()
             .map(|(k, (h, t))| (k.to_owned(), t / h))
+            .collect(),
+        by_cluster: by_cluster
+            .into_iter()
+            .map(|(k, (h, w, t))| (k.to_owned(), (h, w / h, t / h)))
             .collect(),
         cold_models,
         ttft_unknown_rows: unknown,
@@ -243,6 +264,37 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-6
+    }
+
+    #[test]
+    fn several_clusters_get_a_line_each_and_one_cluster_gets_none() {
+        let at = |gpu: &str, pod: &str, tokens: f64| Sample {
+            ts: 0,
+            gpu: gpu.into(),
+            gpu_type: "A100".into(),
+            pod: pod.into(),
+            model: if pod.is_empty() {
+                String::new()
+            } else {
+                "m".into()
+            },
+            tokens,
+            ttft_ok: Some(1.0),
+        };
+        let r = analyse(
+            &[
+                at("east/n/0", "east/a", 600.0),
+                at("east/n/1", "", 0.0),
+                at("west/n/0", "west/b", 300.0),
+            ],
+            0.3,
+        );
+        let step_hours = STEP_SECS as f64 / 3600.0;
+        let (hours, working, per_hour) = r.by_cluster["east"];
+        assert!((hours - 2.0 * step_hours).abs() < 1e-9 && (working - 0.5).abs() < 1e-9);
+        assert!((per_hour - 600.0 / (2.0 * step_hours)).abs() < 1e-6);
+        assert!((r.by_cluster["west"].1 - 1.0).abs() < 1e-9);
+        assert!(analyse(&[at("n/0", "a", 1.0)], 0.3).by_cluster.is_empty());
     }
 
     #[test]

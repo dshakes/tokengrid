@@ -345,6 +345,30 @@ mod tests {
     use super::*;
     use crate::{Bucket, analyse};
 
+    #[test]
+    fn provider_rows_join_the_three_counters_per_route() {
+        let at = |provider: &str, route: &str, v: f64| {
+            let labels = [
+                ("api_provider", provider),
+                ("requested_model", "chat"),
+                ("model_id", route),
+            ];
+            (labels.map(|(k, v)| (k.to_owned(), v.to_owned())).into(), v)
+        };
+        let rows = provider_rows([
+            vec![at("openai", "a", 30.0), at("anthropic", "b", 10.0)],
+            vec![at("openai", "a", 10.0)],
+            vec![at("openai", "a", 900.0)],
+        ]);
+        // Sorted by provider. A route with no failures and no tokens still shows.
+        assert_eq!(rows[0].provider, "anthropic");
+        assert!((rows[0].requests - 10.0).abs() < 1e-9 && rows[0].failed_share == 0.0);
+        let openai = &rows[1];
+        assert!((openai.requests - 40.0).abs() < 1e-9);
+        assert!((openai.failed_share - 0.25).abs() < 1e-9);
+        assert!((openai.output_tokens - 900.0).abs() < 1e-9);
+    }
+
     fn series(json: &str) -> Vec<Series> {
         parse(&format!(
             r#"{{"status":"success","data":{{"result":{json}}}}}"#
@@ -406,14 +430,22 @@ pub struct ProviderUse {
 pub async fn providers(base: &str, minutes: u64) -> Result<Vec<ProviderUse>> {
     let by = "sum by (api_provider, requested_model, model_id)";
     let q = |metric: &str| format!("{by} (increase({metric}[{minutes}m]))");
+    Ok(provider_rows([
+        instant_series(base, &q("litellm_deployment_success_responses_total")).await?,
+        instant_series(base, &q("litellm_deployment_failure_responses_total")).await?,
+        instant_series(base, &q("litellm_output_tokens_metric_total")).await?,
+    ]))
+}
+
+type Labelled = Vec<(HashMap<String, String>, f64)>;
+
+/// One row per provider, model and route from the gateway's three counters:
+/// successes, failures, output tokens. A request is a success or a failure.
+fn provider_rows(counters: [Labelled; 3]) -> Vec<ProviderUse> {
     let mut rows: std::collections::BTreeMap<(String, String, String), ProviderUse> =
         std::collections::BTreeMap::new();
-    for (metric, field) in [
-        ("litellm_deployment_success_responses_total", 0),
-        ("litellm_deployment_failure_responses_total", 1),
-        ("litellm_output_tokens_metric_total", 2),
-    ] {
-        for (labels, v) in instant_series(base, &q(metric)).await? {
+    for (field, series) in counters.into_iter().enumerate() {
+        for (labels, v) in series {
             let get = |k: &str| labels.get(k).cloned().unwrap_or_default();
             let key = (get("api_provider"), get("requested_model"), get("model_id"));
             let row = rows.entry(key.clone()).or_insert(ProviderUse {
@@ -435,13 +467,12 @@ pub async fn providers(base: &str, minutes: u64) -> Result<Vec<ProviderUse>> {
             }
         }
     }
-    Ok(rows
-        .into_values()
+    rows.into_values()
         .map(|mut r| {
             if r.requests > 0.0 {
                 r.failed_share = r.failed / r.requests;
             }
             r
         })
-        .collect())
+        .collect()
 }

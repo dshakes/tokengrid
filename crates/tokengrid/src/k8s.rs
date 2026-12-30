@@ -16,6 +16,7 @@ use std::fmt::Write as _;
 
 use anyhow::{Context, Result, bail};
 use k8s_openapi::api::apps::v1::{Deployment, ReplicaSet};
+use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{ConfigMap, Pod};
 use kube::api::{
     Api, ApiResource, DynamicObject, GroupVersionKind, Patch, PatchParams, PostParams,
@@ -430,34 +431,7 @@ impl Deployments {
         env: &[(&str, &str)],
         timeout: std::time::Duration,
     ) -> Result<String> {
-        use k8s_openapi::api::batch::v1::Job;
-        let mut job: Job = serde_json::from_value(manifest).context("not a batch/v1 Job")?;
-        let base = job
-            .metadata
-            .name
-            .take()
-            .unwrap_or_else(|| "tokengrid-measure".into());
-        job.metadata.generate_name = Some(format!("{base}-"));
-        job.metadata.namespace = Some(self.namespace.clone());
-        let pod = job
-            .spec
-            .as_mut()
-            .and_then(|s| s.template.spec.as_mut())
-            .context("the Job has no pod spec")?;
-        for c in pod
-            .containers
-            .iter_mut()
-            .chain(pod.init_containers.iter_mut().flatten())
-        {
-            let vars = c.env.get_or_insert_default();
-            vars.retain(|v| env.iter().all(|(k, _)| v.name != *k));
-            // Values, never text spliced into the manifest.
-            vars.extend(env.iter().map(|(k, v)| k8s_openapi::api::core::v1::EnvVar {
-                name: (*k).to_owned(),
-                value: Some((*v).to_owned()),
-                ..Default::default()
-            }));
-        }
+        let job = measurement_job(manifest, &self.namespace, env)?;
         let jobs: Api<Job> = Api::namespaced(self.client.clone(), &self.namespace);
         let name = jobs
             .create(&PostParams::default(), &job)
@@ -624,6 +598,48 @@ impl Deployments {
     }
 }
 
+/// Whether setting one autoscaler bound to `n` would put the floor above the ceiling.
+fn crosses(bound: &str, n: i32, other: i32) -> bool {
+    if bound == "min" { n > other } else { n < other }
+}
+
+/// The engineer's Job, made safe to run once: a fresh name, this namespace, and
+/// `env` on every container (replacing a variable of the same name).
+fn measurement_job(
+    manifest: serde_json::Value,
+    namespace: &str,
+    env: &[(&str, &str)],
+) -> Result<Job> {
+    let mut job: Job = serde_json::from_value(manifest).context("not a batch/v1 Job")?;
+    let base = job
+        .metadata
+        .name
+        .take()
+        .unwrap_or_else(|| "tokengrid-measure".into());
+    job.metadata.generate_name = Some(format!("{base}-"));
+    job.metadata.namespace = Some(namespace.to_owned());
+    let pod = job
+        .spec
+        .as_mut()
+        .and_then(|s| s.template.spec.as_mut())
+        .context("the Job has no pod spec")?;
+    for c in pod
+        .containers
+        .iter_mut()
+        .chain(pod.init_containers.iter_mut().flatten())
+    {
+        let vars = c.env.get_or_insert_default();
+        vars.retain(|v| env.iter().all(|(k, _)| v.name != *k));
+        // Values, never text spliced into the manifest.
+        vars.extend(env.iter().map(|(k, v)| k8s_openapi::api::core::v1::EnvVar {
+            name: (*k).to_owned(),
+            value: Some((*v).to_owned()),
+            ..Default::default()
+        }));
+    }
+    Ok(job)
+}
+
 /// The replica count of one service in a graph's spec: `components[]` by name in
 /// `v1beta1`, `services.<name>` in `v1alpha1`.
 fn graph_replicas<'a>(
@@ -676,11 +692,10 @@ impl Adapter for Deployments {
                 let other = if bound == "min" { "max" } else { "min" };
                 let (_, other_field) = self.bound(kind, other)?;
                 let o = api.get(name).await.with_context(|| target.to_owned())?;
-                if let Some(v) = as_count(&o.data["spec"][other_field]) {
-                    let (lo, hi) = if bound == "min" { (n, v) } else { (v, n) };
-                    if lo > hi {
-                        bail!("refusing {target}={n}: its {other} is {v}");
-                    }
+                if let Some(v) = as_count(&o.data["spec"][other_field])
+                    && crosses(bound, n, v)
+                {
+                    bail!("refusing {target}={n}: its {other} is {v}");
                 }
                 let patch = serde_json::json!({ "spec": { field: n } });
                 api.patch(name, &PatchParams::default(), &Patch::Merge(&patch))
@@ -746,6 +761,54 @@ impl Deployments {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_autoscaler_floor_may_not_pass_its_ceiling() {
+        assert!(crosses("min", 5, 4) && crosses("max", 1, 2));
+        assert!(!crosses("min", 4, 4) && !crosses("max", 2, 2) && !crosses("min", 0, 3));
+    }
+
+    #[test]
+    fn a_measurement_job_gets_a_fresh_name_and_the_pair_as_env_only() {
+        let manifest = serde_json::json!({
+            "apiVersion": "batch/v1", "kind": "Job",
+            "metadata": {"name": "load", "namespace": "elsewhere"},
+            "spec": {"template": {"spec": {
+                "restartPolicy": "Never",
+                "initContainers": [{"name": "test", "image": "i",
+                    "env": [{"name": "TOKENGRID_MODEL", "value": "stale"}, {"name": "KEEP", "value": "1"}]}],
+                "containers": [{"name": "curve", "image": "i", "args": ["$(TOKENGRID_MODEL)"]}],
+            }}},
+        });
+        // A name that would break a shell or a template stays one environment value.
+        let model = "lab/x; rm $(y)";
+        let env = [("TOKENGRID_MODEL", model), ("TOKENGRID_GPU_TYPE", "A100")];
+        let job = measurement_job(manifest, "lab", &env).unwrap();
+        assert_eq!(job.metadata.name, None);
+        assert_eq!(job.metadata.generate_name.as_deref(), Some("load-"));
+        assert_eq!(job.metadata.namespace.as_deref(), Some("lab"));
+        let pod = job.spec.unwrap().template.spec.unwrap();
+        let vars = |c: &k8s_openapi::api::core::v1::Container| -> Vec<(String, String)> {
+            c.env
+                .iter()
+                .flatten()
+                .map(|v| (v.name.clone(), v.value.clone().unwrap_or_default()))
+                .collect()
+        };
+        let pair = [
+            ("TOKENGRID_MODEL".to_owned(), model.to_owned()),
+            ("TOKENGRID_GPU_TYPE".to_owned(), "A100".to_owned()),
+        ];
+        assert_eq!(vars(&pod.containers[0]), pair);
+        let init = vars(&pod.init_containers.unwrap()[0]);
+        assert_eq!(init[0], ("KEEP".to_owned(), "1".to_owned()));
+        assert_eq!(init[1..], pair);
+        assert_eq!(
+            pod.containers[0].args.as_deref(),
+            Some(&["$(TOKENGRID_MODEL)".to_owned()][..])
+        );
+        assert!(measurement_job(serde_json::json!({"kind": "Job"}), "lab", &env).is_err());
+    }
 
     #[test]
     fn finds_a_dynamo_service_in_either_api_version() {

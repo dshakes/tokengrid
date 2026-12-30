@@ -263,7 +263,9 @@ KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAS
   --cluster east=east.kubeconfig,$P_EAST --cluster west=west.kubeconfig,$P_WEST \
   --gateway east:gw=chat --prices prices.json --namespace models --approve</pre></div>
   <p>The gate holds the order: for one model, a shrink or a weight change is refused until the step before it has been applied. To keep it running, add <code>--every 900</code>, or install the chart as a hub with <code>fleet.clusters</code>: one pod with one mounted kubeconfig per cluster.</p>
-  <p>Placement is greedy and plans no cover for losing a cluster. The process can reach every cluster you name, so give it a namespaced Role in each: <a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0004-one-agent-run-may-write-to-several-clusters.md">ADR 0004</a>.</p>
+  <p>By default a model is gathered where it is cheapest, which leaves nothing running elsewhere. Add <code>--survive-loss</code> to <code>place</code> or <code>operate-fleet</code> and each model keeps enough replicas outside any one cluster to carry its demand if that cluster is lost. It costs GPUs, and a model that cannot be covered is listed under <code>uncovered</code> with the tokens per second it would lose.</p>
+  <p id="cover-fact" class="callout"></p>
+  <p>Placement is greedy. The process can reach every cluster you name, so give it a namespaced Role in each: <a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0004-one-agent-run-may-write-to-several-clusters.md">ADR 0004</a>.</p>
   <p id="fleet-fact" class="callout"></p>
   <p id="fleet-halt-fact" class="callout"></p>
   <p id="hub-fact" class="callout"></p>
@@ -364,7 +366,7 @@ document.getElementById("filter").oninput = (e) => {
   secs.forEach((s, i) => { const hit = !q || s.textContent.toLowerCase().includes(q); s.classList.toggle("hide", !hit); links[i].classList.toggle("hide", !hit); });
 };
 const F = (window.TG || {}).facts || {};
-[["soak-fact", F.soakDoc], ["xc-fact", F.xcDoc], ["fleet-fact", F.fleetDoc], ["react-fact", F.reactDoc], ["investigate-fact", F.investigate], ["aws-fact", F.awsDoc], ["fleet-halt-fact", F.fleetHalt], ["hub-fact", F.hub], ["measure-job-fact", F.measureJob]].forEach(([id, text]) => { const el = document.getElementById(id); if (text) el.innerHTML = "<b>In the lab.</b> " + text.replace(/`([^`]+)`/g, "<code>$1</code>"); else el.remove(); });
+[["soak-fact", F.soakDoc], ["xc-fact", F.xcDoc], ["fleet-fact", F.fleetDoc], ["react-fact", F.reactDoc], ["investigate-fact", F.investigate], ["aws-fact", F.awsDoc], ["fleet-halt-fact", F.fleetHalt], ["hub-fact", F.hub], ["measure-job-fact", F.measureJob], ["cover-fact", F.cover]].forEach(([id, text]) => { const el = document.getElementById(id); if (text) el.innerHTML = "<b>In the lab.</b> " + text.replace(/`([^`]+)`/g, "<code>$1</code>"); else el.remove(); });
 window.addCopy(document);
 </script>
 </body>

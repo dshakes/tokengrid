@@ -171,12 +171,12 @@ It expects the NVIDIA DCGM exporter and vLLM metrics in Prometheus. Label names 
 <!-- status:start (generated from docs/data/status.json by docs/data/bundle.py) -->
 | Piece | Today | Checked in | Not yet |
 |---|---|---|---|
-| Observe | Where reserved GPU-hours go, one or several clusters | lab, CI; real A10G and T4 on AWS through the real DCGM exporter | Per-cluster breakdown |
+| Observe | Where reserved GPU-hours go, one or several clusters | lab, CI; real A10G and T4 on AWS through the real DCGM exporter | GPUs other than NVIDIA |
 | Measure | Capacity curve per model and GPU type | lab; real vLLM on an A10G and a T4 on AWS | Larger models and multi-GPU replicas |
 | Advise | Replicas from forecast demand; replay; backtest | lab, CI | A learned forecast; llm-d's simulator as the twin |
 | Act on GPUs | Replicas, sleep and wake, Kueue quota, llm-d scorer weights, Dynamo service replicas, HPA and KEDA bounds; a fast path between cycles for queues and wake-on-request; verify and roll back | lab, CI; Dynamo against the real 1.4.2 operator with its mocker engine; the fast path, an HPA floor and a KEDA 2.21.2 floor live in the lab; sleep, wake and a rollback on real GPUs on AWS | Dynamo serving on GPUs |
 | Providers | Cheapest-first split, applied to a LiteLLM gateway; requests, failures and tokens per provider read from the gateway's metrics | lab, CI | Provider billing APIs; gateways other than LiteLLM |
-| Global | Placement across clusters and GPU types; what to reserve | lab with two clusters: measured, placed, applied, traffic moved; the fleet agent run from the chart as an in-cluster hub | Cover for losing a cluster |
+| Global | Placement across clusters and GPU types, with optional cover for losing a cluster; what to reserve | lab with two clusters: measured, placed, applied, traffic moved; the fleet agent run from the chart as an in-cluster hub | A solver in place of the greedy placement |
 | Agent | Operates toward a goal in one cluster or across several, one gated and verified change at a time; investigates a rollback without being able to change anything; reads its earlier runs; can run your load test; answers questions | lab, live runs: a rollback, a two-cycle continuous run, its own load test, a run from inside the cluster, one run that moved a model across two clusters, and an investigation of a real rollback; the gate in unit tests; one run on real GPUs on AWS; a forced fleet halt across two clusters; its load test run as a Job in the cluster | Continuous mode run for days; measurement from inside the cluster |
 | Deploy | Non-root image pinned by digest, Helm chart, least-privilege RBAC, runs as a controller in the cluster | lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI | A published image and chart (built when a release is tagged) |
 | Records | Hash-chained journal, OpenTelemetry traces, MCP server | lab | A replicated event log |
