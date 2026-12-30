@@ -221,6 +221,37 @@ enum Source {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Give the operator agent a goal in plain words. It reads the fleet, plans, makes one
+    /// change at a time through the gate, sees each result and decides the next. Every
+    /// change is a dry run unless `--approve` is given. Calls the Claude API.
+    Operate {
+        /// For example: "free as many GPUs for batch as is safe".
+        goal: String,
+        #[arg(long, default_value_t = 1.0)]
+        hours: f64,
+        /// Changes the agent may make in one run.
+        #[arg(long, default_value_t = 4)]
+        max_changes: usize,
+        /// Model turns the agent may take in one run.
+        #[arg(long, default_value_t = 24)]
+        turns: u32,
+        /// Keep operating: observe again and pursue the goal every this many seconds.
+        /// After a rollback it keeps reporting but stops changing things.
+        #[arg(long, value_name = "SECONDS")]
+        every: Option<u64>,
+        /// Let the agent set this target anywhere in a range, beyond the planner's own
+        /// changes: `epp/hot-epp/prefix-cache-scorer=1..6`. Repeatable.
+        #[arg(long, value_name = "TARGET=MIN..MAX")]
+        allow: Vec<String>,
+        /// As for `apply`.
+        #[arg(long, value_name = "QUEUE/FLAVOR=GPU_TYPE")]
+        batch_quota: Vec<String>,
+        /// As for `apply`.
+        #[arg(long, value_name = "MODEL=TARGET")]
+        target: Vec<String>,
+        #[command(flatten)]
+        act: Act,
+    },
     /// Ask a question about the fleet in plain words. The agent answers from the same
     /// read-only evidence, within the `--agent-max-*` limits. Calls the Claude API.
     Ask {
@@ -405,6 +436,9 @@ async fn plan(
         let to = match c.proposed {
             // Asleep with demand due: wake it, measured or not.
             _ if current == 0 && due => c.proposed.unwrap_or(1).max(1),
+            // Asleep with nothing due: leave it asleep. The advice may still size it from
+            // metrics recorded before it slept.
+            _ if current == 0 => continue,
             Some(to) => to,
             None => continue,
         };
@@ -559,6 +593,117 @@ async fn run_tune(
     }
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(ok)
+}
+
+/// The operator agent's hands: the planner, the cluster, verification, the journal.
+struct ClusterHands<'a> {
+    cluster: &'a k8s::Deployments,
+    act: &'a Act,
+    batch_quota: &'a [String],
+    targets: &'a [String],
+    journal: Option<&'a std::path::Path>,
+    approve: bool,
+}
+
+impl agent::Hands for ClusterHands<'_> {
+    async fn plan(&mut self, advice: &advise::Advice) -> Result<Vec<Step>> {
+        let (steps, _) = plan(advice, self.cluster, self.batch_quota, self.targets).await?;
+        Ok(apply::ordered(steps))
+    }
+
+    async fn read(&mut self, target: &str) -> Result<i32> {
+        self.cluster.get(target).await
+    }
+
+    async fn apply(&mut self, step: &Step) -> Result<agent::Applied> {
+        if !self.approve {
+            return Ok(agent::Applied::DryRun);
+        }
+        let (log, ok) = apply::run(
+            std::slice::from_ref(step),
+            self.cluster,
+            &self.act.health(),
+            std::time::Duration::from_secs(self.act.settle),
+        )
+        .await?;
+        Ok(log
+            .into_iter()
+            .find_map(|e| match e {
+                apply::Event::Stale { found, .. } => Some(agent::Applied::Stale { found }),
+                apply::Event::RolledBack { reason, .. } => {
+                    Some(agent::Applied::RolledBack { reason })
+                }
+                _ => None,
+            })
+            .unwrap_or(if ok {
+                agent::Applied::Verified
+            } else {
+                agent::Applied::RolledBack {
+                    reason: "verification failed".to_owned(),
+                }
+            }))
+    }
+
+    async fn latency(&mut self) -> Result<String> {
+        Ok(serde_json::json!({
+            "target_seconds": self.act.ttft,
+            "p95_first_token_seconds": p95(&self.act.prom, "", 120).await?,
+            "share_inside_target": prom::slo_share(&self.act.prom, &self.act.ttft, 120).await?,
+            "share_required": self.act.min_share,
+        })
+        .to_string())
+    }
+
+    /// The last few journal entries, cut down to what was changed and how it went.
+    async fn history(&mut self) -> Result<String> {
+        let Some(path) = self.journal.filter(|p| p.exists()) else {
+            return Ok("[]".to_owned());
+        };
+        let text = std::fs::read_to_string(path)?;
+        let lines: Vec<&str> = text.lines().collect();
+        let recent: Vec<serde_json::Value> = lines[lines.len().saturating_sub(8)..]
+            .iter()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .map(|mut v| {
+                let entry = v["entry"].take();
+                let op = &entry["operate"];
+                if op.is_object() {
+                    serde_json::json!({ "ts": v["ts"], "goal": op["goal"], "changes": op["changes"],
+                        "report": op["finish"]["summary"], "goal_met": op["finish"]["goal_met"] })
+                } else {
+                    serde_json::json!({ "ts": v["ts"], "ok": entry["ok"], "dry_run": entry["dry_run"],
+                        "events": entry["events"], "steps": entry["steps"] })
+                }
+            })
+            .collect();
+        Ok(serde_json::to_string(&recent)?.chars().take(6000).collect())
+    }
+}
+
+/// `TARGET=MIN..MAX`
+fn range(s: &str) -> Result<(String, i32, i32)> {
+    let parsed = s.split_once('=').and_then(|(target, r)| {
+        let (lo, hi) = r.split_once("..")?;
+        Some((target.to_owned(), lo.parse().ok()?, hi.parse().ok()?))
+    });
+    let (target, lo, hi) =
+        parsed.with_context(|| format!("--allow expects <target>=<min>..<max>, got {s}"))?;
+    anyhow::ensure!(
+        0 <= lo && lo <= hi,
+        "--allow {s}: the range must not be negative, and min must not exceed max"
+    );
+    Ok((target, lo, hi))
+}
+
+fn show_entry(e: &agent::Entry) {
+    match e {
+        agent::Entry::Say { text } => eprintln!("\n{text}"),
+        agent::Entry::Call { tool, input } => eprintln!("  → {tool} {input}"),
+        agent::Entry::Result { ok, output, .. } => {
+            let line: String = output.chars().take(160).collect();
+            eprintln!("  {} {line}", if *ok { "✓" } else { "✗" });
+        }
+    }
 }
 
 /// The site controller. Returns only on `once`, or when a change could not be undone.
@@ -962,6 +1107,7 @@ impl Source {
             Self::Place { .. } => "place",
             Self::Start { .. } => "start",
             Self::Ask { .. } => "ask",
+            Self::Operate { .. } => "operate",
             Self::Route { .. } => "route",
             Self::Journal { .. } => "journal",
             Self::Mcp { .. } => "mcp",
@@ -1065,6 +1211,79 @@ async fn run(cli: &Cli) -> Result<u8> {
                 drop_windows(prom::samples(url, *hours, ttft).await?, &cli.exclude_window);
             run_place(&samples, cli, prices.as_deref(), out.as_deref())?;
             return Ok(0);
+        }
+        Source::Operate {
+            goal,
+            hours,
+            max_changes,
+            turns,
+            every,
+            allow,
+            batch_quota,
+            target,
+            act,
+        } => {
+            let curves = cli
+                .curves
+                .as_deref()
+                .map(curve::load_dir)
+                .transpose()?
+                .unwrap_or_default();
+            let gate = agent::Gate {
+                ranges: allow.iter().map(|a| range(a)).collect::<Result<_>>()?,
+                max_changes: *max_changes,
+            };
+            let cluster = k8s::Deployments::new(&act.namespace).await?;
+            let client = claude()?;
+            let limits = agent::Limits {
+                max_turns: *turns,
+                max_total_tokens: cli.agent_max_tokens,
+            };
+            let mut approve = act.approve;
+            loop {
+                let _cycle = trace::span("tokengrid.cycle", []);
+                let samples = drop_windows(
+                    prom::samples(std::slice::from_ref(&act.prom), *hours, &act.ttft).await?,
+                    &cli.exclude_window,
+                );
+                let evidence = agent::Evidence {
+                    samples: &samples,
+                    curves: &curves,
+                    light: cli.light,
+                    forecast: forecast(cli),
+                };
+                let mut hands = ClusterHands {
+                    cluster: &cluster,
+                    act,
+                    batch_quota,
+                    targets: target,
+                    journal: cli.journal.as_deref(),
+                    approve,
+                };
+                let op = agent::operate(
+                    &client, &evidence, goal, &gate, &mut hands, limits, show_entry,
+                )
+                .await?;
+                let out = serde_json::json!({ "operate": &op, "dry_run": !approve });
+                if let Some(path) = cli.journal.as_deref() {
+                    journal::append(path, &out)?;
+                }
+                println!("{}", serde_json::to_string_pretty(&out)?);
+                let rolled_back = op.changes.iter().any(|c| c.applied.stops_changes());
+                let Some(every) = every else {
+                    return Ok(if rolled_back {
+                        2
+                    } else {
+                        code(op.finish.is_some(), 3)
+                    });
+                };
+                if rolled_back && approve {
+                    // A rollback means its judgment was wrong here; a human should look.
+                    eprintln!("a change was rolled back or failed: dry runs only from here on");
+                    approve = false;
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(*every)).await;
+            }
         }
         Source::Ask {
             question,

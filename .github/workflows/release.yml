@@ -1,0 +1,15 @@
+name: release
+# Pushing a tag like v0.1.0 builds the image and pushes it to ghcr.io.
+on:
+  push: { tags: ["v*"] }
+permissions: { contents: read, packages: write }
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - run: |
+          docker build -t ghcr.io/${{ github.repository }}:${{ github.ref_name }} -t ghcr.io/${{ github.repository }}:latest .
+          docker push --all-tags ghcr.io/${{ github.repository }}

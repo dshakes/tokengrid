@@ -23,6 +23,8 @@ def load(name):
 
 
 def events(run):
+    if run and "changes" in run:  # an operator run
+        return [{"event": c["outcome"], "step": c["step"]} for c in run["changes"]]
     return [e for e in (run or {}).get("events", []) if e["event"] != "proposed"]
 
 
@@ -41,28 +43,28 @@ def render(frames, size, out, colors=48):
 
 
 def terminal():
-    ask, run, journal = load("ask.json"), load("run-agent.json"), load("journal.json") or []
-    agent = next((j["entry"]["agent"] for j in journal if j["entry"].get("agent", {}).get("proposal")), None)
-    wrap = lambda s, n=88: textwrap.wrap(re.sub(r"[`*]", "", s), n)
-    line = lambda e: (ACC if e["event"] == "verified" else WARN if e["event"] in ("rolled_back", "stale") else MUTE,
-                      f'{e["event"].replace("_", " "):<10}{e["step"]["target"]:<26}{e["step"]["from"]} → {e["step"]["to"]}')
-    script = []  # (kind, colour, text): kind "cmd" is typed, "out" appears
-    if ask:
-        script.append(("cmd", TEXT, 'tokengrid ask "Which model is wasting the most GPU time?" --url $PROM'))
-        script += [("out", TEXT, l) for l in wrap(ask["text"].split("\n")[0])]
-        script.append(("out", MUTE, f'({ask["turns"]} turns, {ask["tokens_used"]:,} tokens, read-only tools)'))
-    if events(run):
-        script.append(("cmd", TEXT, "tokengrid --curves curves --forecast-mins 5 --agent run --namespace lab --prom $PROM --approve"))
-        if agent:
-            first = " ".join(re.split(r"(?<=\.)\s", agent["proposal"]["summary"])[:2])
-            script += [("out", ACC2, l) for l in wrap("agent: " + first)]
-            script.append(("out", MUTE, f'gate: proposal checked and backtested ({agent["turns"]} turns, {agent["tokens_used"]:,} tokens)'))
-        script += [("out", *line(e)) for e in events(run)]
-    if journal:
-        script.append(("cmd", TEXT, "tokengrid journal journal.jsonl"))
-        script.append(("out", ACC, f"{len(journal)} entries, chain intact"))
-    if not script:
+    op = (load("operate.json") or {}).get("operate")
+    if not op:
         return
+    wrap = lambda s, n=88: textwrap.wrap(re.sub(r"[`*]", "", s), n)
+    script = [("cmd", TEXT, f'tokengrid operate "{op["goal"][:44]}…" --approve')]  # (kind, colour, text)
+    changes, last = iter(op["changes"]), None
+    for e in op["transcript"]:
+        if e["kind"] == "say":
+            script += [("out", TEXT, l) for l in wrap(e["text"])]
+        elif e["kind"] == "call":
+            last, i = e, e["input"]
+            if e["tool"] != "finish":
+                arg = f'{i["target"]} → {i["to"]}' if e["tool"] == "apply_change" else i.get("target") or (f'headroom {round(i["headroom"] * 100)}%' if "headroom" in i else "")
+                script.append(("out", ACC2, f'  → {e["tool"]} {arg}'.rstrip()))
+        elif last and last["tool"] == "apply_change":
+            c = next(changes, None)
+            good = e["ok"] and c and c["outcome"] == "verified"
+            script.append(("out", ACC if good else WARN, "  ✓ applied and verified, latency target held" if good else "  ✗ " + e["output"][:80]))
+        elif not e["ok"]:
+            script.append(("out", WARN, "  ✗ " + e["output"][:80]))
+    done = sum(c["outcome"] == "verified" for c in op["changes"])
+    script.append(("out", ACC, f'{"goal met" if op["finish"] and op["finish"]["goal_met"] else "finished"} · {done} changes verified · {op["turns"]} turns · {op["tokens_used"]:,} tokens'))
 
     W, H, rows = 1000, 580, 21
 
@@ -90,7 +92,7 @@ def terminal():
             i += 1
         else:
             j = i
-            while j < len(script) and script[j][0] == "out" and j - i < 2:
+            while j < len(script) and script[j][0] == "out" and j - i < 3:
                 shown.append(script[j])
                 j += 1
             frames.append((frame(shown), 55))
@@ -100,7 +102,7 @@ def terminal():
 
 
 def fleet():
-    advice, run = load("advice.json"), load("run-agent.json")
+    advice, run = load("advice.json"), (load("operate.json") or {}).get("operate")
     if not advice:
         return
     base = [dict(model=c["model"].removeprefix("lab/"), type=c["gpu_type"], n=c["current"], idle=c["peak_tokens_per_sec"] <= 0,
@@ -122,7 +124,7 @@ def fleet():
     s0 = (base, {})
     moments = [("Before", "as the agent found it", s0)]
     if events(run):
-        moments.append(("After the agent's cycle", "its checked proposal, applied one verified change at a time", after(s0, run)))
+        moments.append(("After the agent's cycle", "three changes it chose, each verified against the latency target", after(s0, run)))
     short = lambda t: "A100" if "A100" in t else "L40S" if "L40S" in t else t
     W, H, frames = 1000, 380, []
     for n, (title, note, (groups, batch)) in enumerate(moments):

@@ -148,10 +148,10 @@ def loop(t):
     b += "<defs>" + "".join(
         f'<marker id="l-{k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="{t[k]}"/></marker>'
         for k in ("mute", "acc", "acc2")) + "</defs>"
-    stations = [("Evidence", ["fleet report", "capacity curves"]), ("Agent", ["reads, replays,", "proposes once"]), ("Gate", ["range, known names,", "backtest"]),
+    stations = [("Goal", ["yours, in", "plain words"]), ("Agent", ["reads, plans,", "picks one change"]), ("Gate", ["a backtested plan,", "or a range you allow"]),
                 ("Apply", ["one change,", "then wait"]), ("Verify", ["latency target", "still met?"]), ("Journal", ["hash-chained", "record"])]
     w, gap, y = 160, 32, 96
-    b += text(60, 52, "READ-ONLY", t, 12.5, "mute", 700, font=MONO, spacing=2)
+    b += text(60, 52, "DECIDES", t, 12.5, "mute", 700, font=MONO, spacing=2)
     b += f'<path d="M60 64H{60+3*w+2*gap}" stroke="{t["line"]}" stroke-width="2"/>'
     x_apply = 60 + 3 * (w + gap)
     b += text(x_apply, 52, "CHANGES THE CLUSTER", t, 12.5, "acc", 700, font=MONO, spacing=2)
@@ -162,18 +162,15 @@ def loop(t):
         b += f'<rect class="s" style="animation-delay:{i*1.5}s" x="{x}" y="{y}" width="{w}" height="96" rx="14" fill="none" stroke="{t["acc"]}"/>'
         b += text(x + 16, y + 32, h, t, 18, weight=650)
         for j, line in enumerate(sub):
-            b += text(x + 16, y + 56 + j * 18, line, t, 13, "mute")
+            b += text(x + 16, y + 56 + j * 18, line, t, 12.5, "mute")
         if i < 5:
             b += f'<path d="M{x+w+4} {y+48}H{x+w+gap-4}" stroke="{t["mute"]}" stroke-width="1.6" fill="none" marker-end="url(#l-mute)"/>'
-    # Rejections go back, with the reason.
-    gate, agent = 60 + 2 * (w + gap) + w / 2, 60 + (w + gap) + w / 2
-    b += f'<path d="M{gate} {y+100}V{y+138}H{agent}V{y+102}" stroke="{t["acc2"]}" stroke-width="1.6" fill="none" marker-end="url(#l-acc2)"/>'
-    b += text((gate + agent) / 2, y + 158, "rejected, with the reason", t, 12.5, "acc2", 600, "middle", MONO)
-    ver, app = 60 + 4 * (w + gap) + w / 2, 60 + 3 * (w + gap) + w / 2
-    b += f'<path d="M{ver} {y+100}V{y+138}H{app}V{y+102}" stroke="{t["acc2"]}" stroke-width="1.6" fill="none" marker-end="url(#l-acc2)"/>'
-    b += text((ver + app) / 2, y + 158, "missed: roll back, stop", t, 12.5, "acc2", 600, "middle", MONO)
-    b += text(60, 290, "The agent has no write tool. Code checks its proposal; code applies it, one verified step at a time.", t, 15, "mute")
-    return svg(1200, 318, b, t, "The agent loop: evidence, agent, gate, apply, verify, journal. Rejections return to the agent with a reason; a missed verification rolls back and stops")
+    # Every result goes back to the agent, which decides the next change.
+    ver, agent = 60 + 4 * (w + gap) + w / 2, 60 + (w + gap) + w / 2
+    b += f'<path d="M{ver} {y+100}V{y+138}H{agent}V{y+102}" stroke="{t["acc2"]}" stroke-width="1.6" fill="none" marker-end="url(#l-acc2)"/>'
+    b += text((ver + agent) / 2, y + 158, "the result goes back: held, or rolled back and no more changes this run", t, 12.5, "acc2", 600, "middle", MONO)
+    b += text(60, 290, "The agent chooses what to change and when. It cannot change anything the gate does not allow.", t, 15, "mute")
+    return svg(1200, 318, b, t, "The agent loop: goal, agent, gate, apply, verify, journal. Each result returns to the agent, which decides the next change; a rollback ends its changes for the run")
 
 
 for name, draw in [("loop", loop), ("hero", hero), ("how", how), ("stats", stats), ("stages", stages)]:

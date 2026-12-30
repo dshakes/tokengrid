@@ -38,7 +38,7 @@ flowchart TB
 |---|---|
 | Never in the request path | A control-plane outage leaves the last plan running |
 | The measured model is the only input to a decision | No decision from a spec sheet or a one-off profile |
-| Agents propose; deterministic code decides | Every change passes twin replay, policy, canary, verify |
+| Agents act only through a gate; deterministic code decides | Every change comes from a backtested plan or an allowed range, then verify and roll back ([ADR 0002](adr/0002-the-agent-acts-through-a-gate.md)) |
 | Adapters, not replacements | If llm-d or Dynamo ships a planner, we drive theirs |
 | Every write is reversible and reviewed | Server-side apply with an owner field, or a pull request |
 | Sites dial out | No inbound access to a cluster |

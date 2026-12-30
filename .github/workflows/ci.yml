@@ -28,3 +28,11 @@ jobs:
       - uses: actions/checkout@v4
       - run: lab/up.sh        # kind, kubectl and helm ship on the runner image
       - run: lab/e2e.sh
+      - run: kubectl -n lab apply --dry-run=server -f deploy/tokengrid.yaml -f deploy/kueue-rbac.yaml
+
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t tokengrid:ci .
+      - run: docker run --rm tokengrid:ci --version

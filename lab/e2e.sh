@@ -114,3 +114,11 @@ python3 -c 'import json,sys; s=[x for x in json.load(open("lab/.cache/wake.json"
 $BIN set mid=1 --namespace lab --prom http://127.0.0.1:19090 --settle 5 --approve > /dev/null
 echo "wake e2e ok"
 
+# Stay asleep: a slept model with no demand is not planned back up from metrics that
+# predate its sleep.
+$BIN set tail-b=0 --namespace lab --prom http://127.0.0.1:19090 --settle 5 --approve > /dev/null
+$BIN --curves lab/.cache/no-curves run --once --hours 0.25 --max-changes 9 --namespace lab \
+  --prom http://127.0.0.1:19090 > lab/.cache/asleep.json
+! grep -q '"target": "tail-b"' lab/.cache/asleep.json
+$BIN set tail-b=1 --namespace lab --prom http://127.0.0.1:19090 --settle 5 --approve > /dev/null
+echo "stay-asleep e2e ok"

@@ -24,7 +24,7 @@ out = {k: load(f) for k, f in {
     "report": "report.json", "advice": "advice.json", "ask": "ask.json", "backtest": "backtest.json", "runAgent": "run-agent.json",
     "runWake": "run-wake.json", "place": "place.json", "tune": "tune.json", "start": "start.txt",
     "set": "set.json", "route": "route.json", "series": "series.json", "journal": "journal.json",
-    "notes": "notes.json"}.items()}
+    "notes": "notes.json", "operate": "operate.json"}.items()}
 
 if journals:
     out["journal"] = [json.loads(l) for j in journals for l in pathlib.Path(j).read_text().splitlines() if l.strip()]

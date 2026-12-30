@@ -1,0 +1,308 @@
+{
+  "operate": {
+    "goal": "Free as many GPUs for batch work as is safe. Keep at least two replicas of any model that has more than one today.",
+    "finish": {
+      "summary": "I freed two A100s and gave them to batch, using three of the five allowed changes. All three were applied and passed the latency check. I put lab/tail-b to sleep (1 to 0) because it had no observed or forecast traffic, and scaled lab/hot from 3 to 2 because two replicas (about 975 tokens/s) cover its forecast of about 424 tokens/s and keep your two-replica minimum. I then raised the batch A100 quota from 0 to 2. p95 time to first token stayed at about 0.25 s against the 1.0 s target, with all requests inside it. I stopped there because lab/hot is at your minimum, lab/mid is on its only replica and serving traffic, and lab/tail-a has a little traffic but no capacity measurement.",
+      "goal_met": true,
+      "measure_next": [
+        {
+          "model": "lab/tail-a",
+          "gpu_type": "NVIDIA-L40S",
+          "reason": "It has no capacity curve, so the planner cannot size it; a measurement would let the planner make a recommendation for its GPU instead of leaving it as is."
+        }
+      ],
+      "risks": [
+        "The demand evidence is only six five-minute steps (about 30 minutes), so daily or weekly peaks may not be represented; watch lab/hot at busy times.",
+        "lab/tail-b is asleep, so a new request to it may fail or wait for a cold start, and it will need a free A100 to wake. I did not test waking it.",
+        "If batch fills both A100s, scaling lab/hot back to 3 or waking lab/tail-b may require lowering the batch quota or preempting jobs; check that preemption is configured.",
+        "The latency checks ran soon after each change, and I did not confirm that batch jobs were running on the new quota. Recheck latency once they are.",
+        "The fleet report shows 3.33 unallocated GPU-hours, but the plan offered no batch quota for L40S. Check whether idle L40S GPUs could also go to batch."
+      ]
+    },
+    "changes": [
+      {
+        "step": {
+          "target": "tail-b",
+          "model": "lab/tail-b",
+          "from": 1,
+          "to": 0
+        },
+        "reason": "tail-b held an A100 with zero observed and forecast demand, so sleeping it frees a GPU at the lowest risk.",
+        "outcome": "verified"
+      },
+      {
+        "step": {
+          "target": "hot",
+          "model": "lab/hot",
+          "from": 3,
+          "to": 2
+        },
+        "reason": "Two replicas cover hot's forecast peak with over 20% headroom and keep the two-replica minimum, so the third is spare.",
+        "outcome": "verified"
+      },
+      {
+        "step": {
+          "target": "clusterqueue/batch/a100",
+          "model": "batch",
+          "from": 0,
+          "to": 2
+        },
+        "reason": "Two A100s were just freed from hot and tail-b with latency still on target, so batch can now be given them.",
+        "outcome": "verified"
+      }
+    ],
+    "transcript": [
+      {
+        "kind": "say",
+        "text": "I'll start by reading the fleet, the history of earlier runs, and current latency."
+      },
+      {
+        "kind": "call",
+        "tool": "get_fleet_report",
+        "input": {}
+      },
+      {
+        "kind": "result",
+        "tool": "get_fleet_report",
+        "ok": true,
+        "output": "{\"gpu_hours\":8.083333333333334,\"hours\":{\"unallocated\":3.333333333333335,\"cold_model\":1.1666666666666665,\"spare_replica\":1.333333333333333,\"light_load\":0.16666666666666666,\"working\":2.0833333333333326},\"tokens\":1265801.5534917861,\"slo_tokens\":1265801.5534917861,\"slo_tokens_per_gpu_hour\":156594.00661754055,\"by_gpu_type\":{\"NVIDIA-A100-SXM4-40GB\":299246.2677386566,\"NVIDIA-L40S\":4836.282020608406},\"cold_models\":[[\"lab/tail-a\",0.5833333333333333],[\"lab/tail-b\",0.5833333333333333]],\"ttft_unknown_rows\":0}"
+      },
+      {
+        "kind": "call",
+        "tool": "get_history",
+        "input": {}
+      },
+      {
+        "kind": "result",
+        "tool": "get_history",
+        "ok": true,
+        "output": "[]"
+      },
+      {
+        "kind": "call",
+        "tool": "get_latency",
+        "input": {}
+      },
+      {
+        "kind": "result",
+        "tool": "get_latency",
+        "ok": true,
+        "output": "{\"target_seconds\":\"1.0\",\"p95_first_token_seconds\":0.24957324283952267,\"share_inside_target\":1.0,\"share_required\":0.95}"
+      },
+      {
+        "kind": "call",
+        "tool": "get_replica_advice",
+        "input": {
+          "headroom": 0.2
+        }
+      },
+      {
+        "kind": "result",
+        "tool": "get_replica_advice",
+        "ok": true,
+        "output": "{\"headroom\":0.2,\"changes\":[{\"model\":\"lab/hot\",\"gpu_type\":\"NVIDIA-A100-SXM4-40GB\",\"action\":\"scale_down\",\"current\":3,\"pods\":[\"hot-5fbf48bf8f-66h8g\",\"hot-5fbf48bf8f-vp7k5\",\"hot-5fbf48bf8f-w2bsd\"],\"proposed\":2,\"peak_tokens_per_sec\":399.8799970525592,\"forecast_tokens_per_sec\":424.21071554241485,\"capacity_tokens_per_sec\":487.3076506251616},{\"model\":\"lab/mid\",\"gpu_type\":\"NVIDIA-L40S\",\"action\":\"keep\",\"current\":1,\"pods\":[\"mid-8c55dc94b-kwtbj\"],\"proposed\":1,\"peak_tokens_per_sec\":6.37408169375568,\"forecast_tokens_per_sec\":6.071563472092154,\"capacity_tokens_per_sec\":216.5140043719735},{\"model\":\"lab/tail-a\",\"gpu_type\":\"NVIDIA-L40S\",\"action\":\"unmeasured\",\"current\":1,\"pods\":[\"tail-a-7b6944f596-f4qdw\"],\"proposed\":null,\"peak_tokens_per_sec\":0.3368527427181911,\"forecast_tokens_per_sec\":0.4051875452103836,\"capacity_tokens_per_sec\":null},{\"model\":\"lab/tail-b\",\"gpu_type\":\"NVIDIA-A100-SXM4-40GB\",\"action\":\"sleep\",\"current\":1,\"pods\":[\"tail-b-b47b8d4cc-fhmpj\"],\"proposed\":0,\"peak_tokens_per_sec\":0.0,\"forecast_tokens_per_sec\":0.0,\"capacity_tokens_per_sec\":452.8943289196532}],\"gpus_freed\":2,\"gpus\":{\"NVIDIA-A100-SXM4-40GB\":4,\"NVIDIA-L40S\":4}}"
+      },
+      {
+        "kind": "call",
+        "tool": "replay_proposal",
+        "input": {
+          "headroom": 0.2
+        }
+      },
+      {
+        "kind": "result",
+        "tool": "replay_proposal",
+        "ok": true,
+        "output": "{\"groups\":[{\"model\":\"lab/hot\",\"gpu_type\":\"NVIDIA-A100-SXM4-40GB\",\"steps\":6,\"over_now\":0,\"over_proposed\":0,\"peak_load_proposed\":null},{\"model\":\"lab/mid\",\"gpu_type\":\"NVIDIA-L40S\",\"steps\":6,\"over_now\":0,\"over_proposed\":0,\"peak_load_proposed\":null},{\"model\":\"lab/tail-a\",\"gpu_type\":\"NVIDIA-L40S\",\"steps\":6,\"over_now\":0,\"over_proposed\":0,\"peak_load_proposed\":null},{\"model\":\"lab/tail-b\",\"gpu_type\":\"NVIDIA-A100-SXM4-40GB\",\"steps\":6,\"over_now\":0,\"over_proposed\":0,\"peak_load_proposed\":null}],\"regressions\":0}"
+      },
+      {
+        "kind": "say",
+        "text": "The replay at 20% headroom shows no regressions, and `lab/hot` stays at two replicas, which meets your floor. Next I'll get the concrete changes."
+      },
+      {
+        "kind": "call",
+        "tool": "plan_changes",
+        "input": {
+          "headroom": 0.2
+        }
+      },
+      {
+        "kind": "result",
+        "tool": "plan_changes",
+        "ok": true,
+        "output": "[{\"target\":\"hot\",\"model\":\"lab/hot\",\"from\":3,\"to\":2},{\"target\":\"tail-b\",\"model\":\"lab/tail-b\",\"from\":1,\"to\":0},{\"target\":\"clusterqueue/batch/a100\",\"model\":\"batch\",\"from\":0,\"to\":2}]"
+      },
+      {
+        "kind": "say",
+        "text": "First I'll put `tail-b` to sleep. It served no traffic in the window, so this is the lowest-risk way to free an A100."
+      },
+      {
+        "kind": "call",
+        "tool": "apply_change",
+        "input": {
+          "target": "tail-b",
+          "to": 0,
+          "reason": "tail-b held an A100 with zero observed and forecast demand, so sleeping it frees a GPU at the lowest risk."
+        }
+      },
+      {
+        "kind": "result",
+        "tool": "apply_change",
+        "ok": true,
+        "output": "applied and verified: tail-b is now 0, and the fleet still meets its latency target"
+      },
+      {
+        "kind": "say",
+        "text": "Next I'll scale `hot` from 3 to 2. The forecast is about 424 tok/s against about 975 tok/s for two replicas, and it keeps your two-replica minimum."
+      },
+      {
+        "kind": "call",
+        "tool": "apply_change",
+        "input": {
+          "target": "hot",
+          "to": 2,
+          "reason": "Two replicas cover hot's forecast peak with over 20% headroom and keep the two-replica minimum, so the third is spare."
+        }
+      },
+      {
+        "kind": "result",
+        "tool": "apply_change",
+        "ok": true,
+        "output": "applied and verified: hot is now 2, and the fleet still meets its latency target"
+      },
+      {
+        "kind": "say",
+        "text": "Both A100s are now free. I'll check live state before giving them to batch."
+      },
+      {
+        "kind": "call",
+        "tool": "get_latency",
+        "input": {}
+      },
+      {
+        "kind": "result",
+        "tool": "get_latency",
+        "ok": true,
+        "output": "{\"target_seconds\":\"1.0\",\"p95_first_token_seconds\":0.2488909121895922,\"share_inside_target\":1.0,\"share_required\":0.95}"
+      },
+      {
+        "kind": "call",
+        "tool": "read_target",
+        "input": {
+          "target": "hot"
+        }
+      },
+      {
+        "kind": "result",
+        "tool": "read_target",
+        "ok": true,
+        "output": "2"
+      },
+      {
+        "kind": "call",
+        "tool": "read_target",
+        "input": {
+          "target": "tail-b"
+        }
+      },
+      {
+        "kind": "result",
+        "tool": "read_target",
+        "ok": true,
+        "output": "0"
+      },
+      {
+        "kind": "call",
+        "tool": "read_target",
+        "input": {
+          "target": "clusterqueue/batch/a100"
+        }
+      },
+      {
+        "kind": "result",
+        "tool": "read_target",
+        "ok": true,
+        "output": "0"
+      },
+      {
+        "kind": "say",
+        "text": "Latency hasn't moved and both changes held. Now I'll raise the batch A100 quota from 0 to 2 so batch jobs can use the freed GPUs."
+      },
+      {
+        "kind": "call",
+        "tool": "apply_change",
+        "input": {
+          "target": "clusterqueue/batch/a100",
+          "to": 2,
+          "reason": "Two A100s were just freed from hot and tail-b with latency still on target, so batch can now be given them."
+        }
+      },
+      {
+        "kind": "result",
+        "tool": "apply_change",
+        "ok": true,
+        "output": "applied and verified: clusterqueue/batch/a100 is now 2, and the fleet still meets its latency target"
+      },
+      {
+        "kind": "say",
+        "text": "I'll take one last latency reading now that batch has its quota."
+      },
+      {
+        "kind": "call",
+        "tool": "get_latency",
+        "input": {}
+      },
+      {
+        "kind": "result",
+        "tool": "get_latency",
+        "ok": true,
+        "output": "{\"target_seconds\":\"1.0\",\"p95_first_token_seconds\":0.24872578996823044,\"share_inside_target\":1.0,\"share_required\":0.95}"
+      },
+      {
+        "kind": "call",
+        "tool": "read_target",
+        "input": {
+          "target": "clusterqueue/batch/a100"
+        }
+      },
+      {
+        "kind": "result",
+        "tool": "read_target",
+        "ok": true,
+        "output": "2"
+      },
+      {
+        "kind": "call",
+        "tool": "finish",
+        "input": {
+          "summary": "I freed two A100s and gave them to batch, using three of the five allowed changes. All three were applied and passed the latency check. I put lab/tail-b to sleep (1 to 0) because it had no observed or forecast traffic, and scaled lab/hot from 3 to 2 because two replicas (about 975 tokens/s) cover its forecast of about 424 tokens/s and keep your two-replica minimum. I then raised the batch A100 quota from 0 to 2. p95 time to first token stayed at about 0.25 s against the 1.0 s target, with all requests inside it. I stopped there because lab/hot is at your minimum, lab/mid is on its only replica and serving traffic, and lab/tail-a has a little traffic but no capacity measurement.",
+          "goal_met": true,
+          "measure_next": [
+            {
+              "model": "lab/tail-a",
+              "gpu_type": "NVIDIA-L40S",
+              "reason": "It has no capacity curve, so the planner cannot size it; a measurement would let the planner make a recommendation for its GPU instead of leaving it as is."
+            }
+          ],
+          "risks": [
+            "The demand evidence is only six five-minute steps (about 30 minutes), so daily or weekly peaks may not be represented; watch lab/hot at busy times.",
+            "lab/tail-b is asleep, so a new request to it may fail or wait for a cold start, and it will need a free A100 to wake. I did not test waking it.",
+            "If batch fills both A100s, scaling lab/hot back to 3 or waking lab/tail-b may require lowering the batch quota or preempting jobs; check that preemption is configured.",
+            "The latency checks ran soon after each change, and I did not confirm that batch jobs were running on the new quota. Recheck latency once they are.",
+            "The fleet report shows 3.33 unallocated GPU-hours, but the plan offered no batch quota for L40S. Check whether idle L40S GPUs could also go to batch."
+          ]
+        }
+      },
+      {
+        "kind": "result",
+        "tool": "finish",
+        "ok": true,
+        "output": "recorded"
+      }
+    ],
+    "stopped": "finished",
+    "turns": 8,
+    "tokens_used": 38797
+  },
+  "dry_run": false
+}
