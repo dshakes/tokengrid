@@ -52,6 +52,8 @@ rbac:
   dynamo: true
   # Autoscaler bounds (HPA and KEDA min/max); needed only with hpa/ or keda/ targets.
   autoscalers: false
+  # Gateway API HTTPRoute weights; needed only with httproute/ targets.
+  httproutes: false
   # Kueue ClusterQueue quotas are cluster-scoped; needed only with --batch-quota.
   kueue: false
 

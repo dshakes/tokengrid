@@ -72,11 +72,16 @@ pub trait Verifier {
     fn healthy(&self) -> impl Future<Output = Result<bool>>;
 }
 
-/// Order steps so GPUs are freed before they are needed.
+/// Order steps so GPUs are freed before they are needed. `HTTPRoute` weights go the
+/// other way, raised before lowered, so a rule is never left with no backend.
 #[must_use]
 pub fn ordered(mut steps: Vec<Step>) -> Vec<Step> {
     steps.retain(|s| s.from != s.to);
-    steps.sort_by_key(|s| s.to - s.from);
+    steps.sort_by_key(|s| {
+        let weight = s.target.starts_with("httproute/");
+        let delta = s.to - s.from;
+        (weight, if weight { -delta } else { delta })
+    });
     steps
 }
 
@@ -339,6 +344,15 @@ mod tests {
             fail_from: 99,
         };
         assert!(run(&[step("a", 2, 1)], &a, &v, NOW).await.is_err());
+    }
+
+    #[test]
+    fn raises_an_httproute_weight_before_lowering_another() {
+        let o = ordered(vec![
+            step("httproute/chat/0/a", 100, 0),
+            step("httproute/chat/0/b", 0, 100),
+        ]);
+        assert_eq!((o[0].to, o[1].to), (100, 0));
     }
 
     #[test]

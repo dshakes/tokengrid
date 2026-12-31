@@ -11,6 +11,8 @@
 //!   `EndpointPickerConfig`, held in `ConfigMap` `<name>`. Restarts Deployment `<name>`.
 //! - `dgd/<name>/<service>`: replicas of one service in a Dynamo
 //!   `DynamoGraphDeployment`, in `v1beta1` where the cluster serves it, else `v1alpha1`.
+//! - `httproute/<name>/<rule>/<backend>`: the weight of one `backendRef` in rule number
+//!   `<rule>` (from 0) of a Gateway API `HTTPRoute`, for any Gateway API gateway.
 
 use std::fmt::Write as _;
 
@@ -278,6 +280,67 @@ fn with_scorer_weight(config: &str, plugin: &str, n: i32) -> Option<String> {
         out.push('\n');
     }
     Some(out)
+}
+
+/// The target of one route's weight on `gateway`: an `httproute/<name>/<rule>`, or else
+/// the name of a `LiteLLM` gateway.
+#[must_use]
+pub fn weight_target(gateway: &str, route: &str) -> String {
+    if gateway.starts_with("httproute/") {
+        format!("{gateway}/{route}")
+    } else {
+        format!("gateway/{gateway}/{route}")
+    }
+}
+
+/// Where `backend` sits in rule `rule` of an `HTTPRoute` spec, and every weight in
+/// that rule. A weight left out is 1, as the Gateway API defines it.
+fn backend_weights(
+    spec: &serde_json::Value,
+    rule: usize,
+    backend: &str,
+) -> Result<(usize, Vec<i32>)> {
+    let refs = spec["rules"][rule]["backendRefs"]
+        .as_array()
+        .with_context(|| format!("no rule {rule} with backendRefs"))?;
+    let mut named = (0..refs.len()).filter(|i| refs[*i]["name"] == backend);
+    let at = named
+        .next()
+        .with_context(|| format!("rule {rule} has no backendRef {backend}"))?;
+    if named.next().is_some() {
+        bail!("rule {rule} has more than one backendRef named {backend}");
+    }
+    let weights = refs
+        .iter()
+        .map(|r| match &r["weight"] {
+            serde_json::Value::Null => Ok(1),
+            w => as_count(w).context("a backendRef weight is not a whole number"),
+        })
+        .collect::<Result<_>>()?;
+    Ok((at, weights))
+}
+
+/// The JSON patch that sets one backend's weight and nothing else. It only applies to
+/// the spec it was computed from: an edit since then (a reorder, another weight) fails
+/// it. `generation` rather than `resourceVersion`, which a gateway's status writes move.
+fn weight_patch(
+    spec: &serde_json::Value,
+    generation: i64,
+    rule: usize,
+    backend: &str,
+    n: i32,
+) -> Result<serde_json::Value> {
+    let (at, weights) = backend_weights(spec, rule, backend)?;
+    if n == 0 && weights.iter().enumerate().all(|(i, w)| i == at || *w == 0) {
+        bail!("refusing to set every backend of rule {rule} to 0");
+    }
+    let path = format!("/spec/rules/{rule}/backendRefs/{at}");
+    Ok(serde_json::json!([
+        { "op": "test", "path": "/metadata/generation", "value": generation },
+        { "op": "test", "path": format!("{path}/name"), "value": backend },
+        // `add` also writes a weight that was left out.
+        { "op": "add", "path": format!("{path}/weight"), "value": n },
+    ]))
 }
 
 /// Kubernetes writes a quantity as a number or a string.
@@ -550,6 +613,59 @@ impl Deployments {
         Ok((api, field))
     }
 
+    fn http_routes(&self) -> Api<DynamicObject> {
+        let gvk = GroupVersionKind::gvk("gateway.networking.k8s.io", "v1", "HTTPRoute");
+        Api::namespaced_with(
+            self.client.clone(),
+            &self.namespace,
+            &ApiResource::from_gvk_with_plural(&gvk, "httproutes"),
+        )
+    }
+
+    async fn get_backend(&self, name: &str, rule: &str, backend: &str) -> Result<i32> {
+        let rule: usize = rule.parse().context("an HTTPRoute rule is a number")?;
+        let route = self
+            .http_routes()
+            .get(name)
+            .await
+            .with_context(|| format!("httproute {name}"))?;
+        let (at, weights) = backend_weights(&route.data["spec"], rule, backend)
+            .with_context(|| format!("httproute {name}"))?;
+        Ok(weights[at])
+    }
+
+    async fn set_backend(&self, name: &str, rule: &str, backend: &str, n: i32) -> Result<()> {
+        let rule: usize = rule.parse().context("an HTTPRoute rule is a number")?;
+        let api = self.http_routes();
+        let route = api
+            .get(name)
+            .await
+            .with_context(|| format!("httproute {name}"))?;
+        let generation = route
+            .metadata
+            .generation
+            .with_context(|| format!("httproute {name} has no generation"))?;
+        let patch = weight_patch(&route.data["spec"], generation, rule, backend, n)
+            .with_context(|| format!("httproute {name}"))?;
+        let stored = api
+            .patch(
+                name,
+                &PatchParams::default(),
+                &Patch::Json::<()>(serde_json::from_value(patch)?),
+            )
+            .await
+            .with_context(|| format!("setting httproute {name}/{rule}/{backend} to {n}"))?;
+        // Read back what the API server stored, after any admission webhook.
+        let (at, weights) = backend_weights(&stored.data["spec"], rule, backend)?;
+        if weights[at] != n {
+            bail!(
+                "httproute {name}/{rule}/{backend} reads {} after writing {n}",
+                weights[at]
+            );
+        }
+        Ok(())
+    }
+
     fn graphs(&self, version: &str) -> Api<DynamicObject> {
         let gvk = GroupVersionKind::gvk("nvidia.com", version, "DynamoGraphDeployment");
         Api::namespaced_with(
@@ -665,6 +781,7 @@ impl Adapter for Deployments {
             ["gateway", name, route] => self.get_weight(name, route).await,
             ["epp", name, plugin] => self.get_scorer(name, plugin).await,
             ["dgd", name, service] => self.get_graph(name, service).await,
+            ["httproute", name, rule, backend] => self.get_backend(name, rule, backend).await,
             [kind @ ("hpa" | "keda"), name, bound] => {
                 let (api, field) = self.bound(kind, bound)?;
                 let o = api.get(name).await.with_context(|| target.to_owned())?;
@@ -686,6 +803,7 @@ impl Adapter for Deployments {
             ["gateway", name, route] => self.set_weight(name, route, n).await,
             ["epp", name, plugin] => self.set_scorer(name, plugin, n).await,
             ["dgd", name, service] => self.set_graph(name, service, n).await,
+            ["httproute", name, rule, backend] => self.set_backend(name, rule, backend, n).await,
             [kind @ ("hpa" | "keda"), name, bound] => {
                 let (api, field) = self.bound(kind, bound)?;
                 // KEDA accepts a floor above its ceiling and then stops scaling.
@@ -858,6 +976,54 @@ mod tests {
         assert!(scorer_weight(config, "cache-scorer").is_none());
         let new = with_scorer_weight(config, "prefix-cache-scorer", 5).unwrap();
         assert_eq!(new, config.replace("weight: 3", "weight: 5"));
+    }
+
+    fn route_spec() -> serde_json::Value {
+        serde_json::json!({"rules": [
+            {"backendRefs": [{"name": "other", "port": 80}]},
+            {"backendRefs": [{"name": "gpus", "port": 80, "weight": 100},
+                             {"name": "provider", "port": 80, "weight": 0},
+                             {"name": "unweighted", "port": 80}]},
+        ]})
+    }
+
+    #[test]
+    fn a_left_out_backend_weight_is_one() {
+        let (at, weights) = backend_weights(&route_spec(), 1, "unweighted").unwrap();
+        assert_eq!((at, weights), (2, vec![100, 0, 1]));
+        assert!(backend_weights(&route_spec(), 2, "gpus").is_err());
+        assert!(backend_weights(&route_spec(), 1, "nobody").is_err());
+        let twice = serde_json::json!({"rules": [{"backendRefs": [{"name": "a"}, {"name": "a"}]}]});
+        assert!(backend_weights(&twice, 0, "a").is_err());
+    }
+
+    #[test]
+    fn a_weight_patch_tests_what_it_read_and_writes_one_weight() {
+        assert_eq!(
+            weight_patch(&route_spec(), 7, 1, "provider", 40).unwrap(),
+            serde_json::json!([
+                {"op": "test", "path": "/metadata/generation", "value": 7},
+                {"op": "test", "path": "/spec/rules/1/backendRefs/1/name", "value": "provider"},
+                {"op": "add", "path": "/spec/rules/1/backendRefs/1/weight", "value": 40},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_rule_is_never_drained_of_every_backend() {
+        // Another backend still has weight, if only the default of 1.
+        assert!(weight_patch(&route_spec(), 1, 1, "gpus", 0).is_ok());
+        assert!(weight_patch(&route_spec(), 1, 0, "other", 0).is_err());
+        let one_left = serde_json::json!({"rules": [{"backendRefs": [
+            {"name": "a", "weight": 5}, {"name": "b", "weight": 0}]}]});
+        assert!(weight_patch(&one_left, 1, 0, "a", 0).is_err());
+        assert!(weight_patch(&one_left, 1, 0, "b", 0).is_ok());
+    }
+
+    #[test]
+    fn a_gateway_name_picks_its_adapter() {
+        assert_eq!(weight_target("gw", "a"), "gateway/gw/a");
+        assert_eq!(weight_target("httproute/chat/0", "a"), "httproute/chat/0/a");
     }
 
     #[test]
