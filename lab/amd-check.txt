@@ -1,0 +1,29 @@
+TG-BEGIN Thu Dec 31 22:48:51 UTC 2026
+TG| source: v1.5.4 92ae19dc
+TG| builder image built
+TG| mock image: rocm/device-metrics-exporter-mock:latest
+TG| --- the exporter's own /metrics
+TG| series: 2161, GPUs: 8
+TG| gpu_gfx_activity{card_model="102-G30211-00",container="",deployment_mode="baremetal",gpu_compute_partition_type="spx",gpu_id="0",gpu_memory_partition_type="nps1",gpu_partition_id="0",hostname="3b9
+TG| gpu_gfx_activity{card_model="102-G30211-00",container="",deployment_mode="baremetal",gpu_compute_partition_type="spx",gpu_id="1",gpu_memory_partition_type="nps1",gpu_partition_id="0",hostname="3b9
+TG| prometheus started
+TG| tokengrid 0.0.5
+TG| --- tokengrid --gpu-vendor amd prom
+TG| reserved GPU-hours observed: 0.7
+TG| tokens within first-token target per GPU-hour: 0
+TG| 
+TG|   unallocated        0.7 h  100%  ########################################
+TG|   cold model         0.0 h    0%  
+TG|   spare replica      0.0 h    0%  
+TG|   light load         0.0 h    0%  
+TG|   working            0.0 h    0%  
+TG| 
+TG| by GPU type (tokens within target per GPU-hour):
+TG|   102-G30211-00                          0
+TG| exit 0
+TG| --- without the preset (NVIDIA names), for contrast
+TG| reserved GPU-hours observed: 0.0
+TG| tokens within first-token target per GPU-hour: 0
+TG| 
+TG|   unallocated        0.0 h    0%  
+TG-END Thu Dec 31 23:03:51 UTC 2026
