@@ -3,7 +3,7 @@ name: tokengrid
 description: Tokengrid as a site controller in one namespace, with only the access it uses
 type: application
 # Both are set from the git tag when a release is packaged.
-version: 0.0.3
-appVersion: 0.0.3
+version: 0.0.4
+appVersion: 0.0.4
 home: https://dshakes.github.io/tokengrid/
 sources: [https://github.com/dshakes/tokengrid]
