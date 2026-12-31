@@ -50,7 +50,7 @@
  [
   "Records",
   "Hash-chained journal, on disk or replicated on NATS JetStream; OpenTelemetry traces; MCP server",
-  "lab; the replicated journal on three NATS servers with one deleted mid-run; over TLS with a token and a private certificate authority it recorded and read back, and was refused with no token, a wrong token, or an untrusted authority; the MCP server answered a full protocol session, and Cursor's command line connected with the documented config and listed its four tools (no model-driven call was made through Cursor)",
-  "The replicated journal with a NATS credentials file (token and TLS are checked); the MCP server from Codex"
+  "lab; the replicated journal on three NATS servers with one deleted mid-run; over TLS with a token and a private certificate authority it recorded and read back, and was refused with no token, a wrong token, or an untrusted authority; on a NATS server in operator mode it recorded and read back with an issued credentials file, and was refused with none and with one from another operator; the MCP server answered a full protocol session, and Cursor's command line connected with the documented config and listed its four tools (no model-driven call was made through Cursor)",
+  "The MCP server from Codex"
  ]
 ]
