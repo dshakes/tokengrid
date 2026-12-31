@@ -1,0 +1,15 @@
+# Real-GPU lab, second run: one node with four A10Gs for a 7B model, a replica that spans
+# two GPUs, and NVIDIA Dynamo serving on GPUs. About $6 an hour on demand; delete it when done:
+#   eksctl create cluster -f lab/aws/cluster-big.yaml --kubeconfig lab/.kubeconfig-aws
+#   eksctl delete cluster --name tokengrid-lab --region us-east-1 --wait
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+metadata:
+  name: tokengrid-lab
+  region: us-east-1
+  tags: { project: tokengrid, purpose: real-gpu-lab }
+availabilityZones: [us-east-1a, us-east-1b]
+managedNodeGroups:
+  - { name: cpu, instanceType: m5.xlarge, desiredCapacity: 1, volumeSize: 60 }
+  # GPU nodes get the EKS NVIDIA image, so drivers are already there.
+  - { name: a10g4, instanceType: g5.12xlarge, desiredCapacity: 1, volumeSize: 300, availabilityZones: [us-east-1a] }

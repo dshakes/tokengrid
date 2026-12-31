@@ -1,0 +1,25 @@
+# NVIDIA Dynamo serving on a real GPU: the frontend and one vLLM worker, from Dynamo's own
+# examples/backends/vllm/deploy/agg.yaml at v1.4.2, with an ungated model and no HF token.
+apiVersion: nvidia.com/v1alpha1
+kind: DynamoGraphDeployment
+metadata: { name: vllm-agg, namespace: lab }
+spec:
+  services:
+    Frontend:
+      componentType: frontend
+      replicas: 1
+      extraPodSpec:
+        mainContainer: { image: "nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.4.2" }
+    VllmDecodeWorker:
+      componentType: worker
+      replicas: 1
+      resources:
+        limits: { gpu: "1" }
+        requests: { custom: { ephemeral-storage: "4Gi" } }
+      extraPodSpec:
+        tolerations: [{ key: nvidia.com/gpu, operator: Exists }]
+        mainContainer:
+          image: "nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.4.2"
+          workingDir: /workspace/examples/backends/vllm
+          command: [python3, -m, dynamo.vllm]
+          args: [--model, Qwen/Qwen3-0.6B]

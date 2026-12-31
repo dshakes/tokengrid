@@ -1,6 +1,7 @@
 #!/bin/sh
 # Stepped load test from inside the AWS lab. Output feeds `tokengrid curve`.
 #   lab/aws/sweep.sh chat-a10g "4 8 16 24 32 48 64 96"
+#   MODEL=lab/big TOKENIZER=Qwen/Qwen2.5-7B-Instruct lab/aws/sweep.sh big "1 2 4 6 8 12 16"
 set -eu
 SVC="${1:?usage: sweep.sh <service> \"<rates>\"}"; RATES="${2:-2 4 8 12 16 24 32 48}"
 cd "$(dirname "$0")/.."
@@ -12,10 +13,10 @@ load:
   type: poisson
   base_seed: 12345
   stages:
-$(for r in $RATES; do echo "    - { rate: $r, duration: 40 }"; done)
+$(for r in $RATES; do echo "    - { rate: $r, duration: ${STAGE_SECS:-40} }"; done)
 api: { type: completion, streaming: true }
-server: { type: vllm, model_name: lab/chat, base_url: "http://$SVC.lab.svc:8000", ignore_eos: true }
-tokenizer: { pretrained_model_name_or_path: Qwen/Qwen2.5-1.5B-Instruct }
+server: { type: vllm, model_name: ${MODEL:-lab/chat}, base_url: "http://$SVC.lab.svc:8000", ignore_eos: true }
+tokenizer: { pretrained_model_name_or_path: ${TOKENIZER:-Qwen/Qwen2.5-1.5B-Instruct} }
 data:
   type: random
   input_distribution: { min: 100, max: 300, mean: 200, std_dev: 40, total_count: 500 }

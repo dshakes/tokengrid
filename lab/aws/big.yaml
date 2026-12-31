@@ -1,0 +1,77 @@
+# Qwen2.5 7B Instruct (ungated) on real A10Gs: `big` holds one GPU per replica, `big-tp2`
+# holds two (tensor parallel). Weights are cached on the node so the second server starts fast.
+apiVersion: v1
+kind: Namespace
+metadata: { name: lab }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: big, namespace: lab }
+spec:
+  replicas: 1
+  strategy: { rollingUpdate: { maxSurge: 0, maxUnavailable: 1 } }
+  selector: { matchLabels: { app: big } }
+  template:
+    metadata:
+      labels: { app: big }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8000" }
+    spec:
+      nodeSelector: { node.kubernetes.io/instance-type: g5.12xlarge }
+      tolerations: [{ key: nvidia.com/gpu, operator: Exists }]
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.36.0
+          args: ["--model", "Qwen/Qwen2.5-7B-Instruct", "--served-model-name", "lab/big", "--port", "8000", "--max-model-len", "4096"]
+          ports: [{ containerPort: 8000 }]
+          resources: { limits: { nvidia.com/gpu: 1 } }
+          readinessProbe: { httpGet: { path: /health, port: 8000 }, periodSeconds: 5, failureThreshold: 240 }
+          volumeMounts: [{ name: shm, mountPath: /dev/shm }, { name: hf, mountPath: /root/.cache/huggingface }]
+      volumes:
+        - { name: shm, emptyDir: { medium: Memory, sizeLimit: 8Gi } }
+        - { name: hf, hostPath: { path: /mnt/hf, type: DirectoryOrCreate } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: big, namespace: lab }
+spec: { selector: { app: big }, ports: [{ port: 8000 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: big-tp2, namespace: lab }
+spec:
+  replicas: 0
+  strategy: { rollingUpdate: { maxSurge: 0, maxUnavailable: 1 } }
+  selector: { matchLabels: { app: big-tp2 } }
+  template:
+    metadata:
+      labels: { app: big-tp2 }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8000" }
+    spec:
+      nodeSelector: { node.kubernetes.io/instance-type: g5.12xlarge }
+      tolerations: [{ key: nvidia.com/gpu, operator: Exists }]
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:v0.36.0
+          args: ["--model", "Qwen/Qwen2.5-7B-Instruct", "--served-model-name", "lab/big-tp2", "--port", "8000", "--max-model-len", "4096", "--tensor-parallel-size", "2"]
+          ports: [{ containerPort: 8000 }]
+          resources: { limits: { nvidia.com/gpu: 2 } }
+          readinessProbe: { httpGet: { path: /health, port: 8000 }, periodSeconds: 5, failureThreshold: 240 }
+          volumeMounts: [{ name: shm, mountPath: /dev/shm }, { name: hf, mountPath: /root/.cache/huggingface }]
+      volumes:
+        - { name: shm, emptyDir: { medium: Memory, sizeLimit: 8Gi } }
+        - { name: hf, hostPath: { path: /mnt/hf, type: DirectoryOrCreate } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: big-tp2, namespace: lab }
+spec: { selector: { app: big-tp2 }, ports: [{ port: 8000 }] }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: perf, namespace: lab }
+spec:
+  nodeSelector: { node.kubernetes.io/instance-type: m5.xlarge }
+  containers:
+    - name: perf
+      image: python:3.12-slim
+      command: ["/bin/sh", "-c", "pip install -q inference-perf==0.7.1 && sleep infinity"]
