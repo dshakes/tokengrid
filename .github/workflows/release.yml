@@ -1,20 +1,37 @@
 name: release
-# Pushing a tag like v0.1.0 builds the image and the Helm chart and pushes both to ghcr.io.
+# Pushing a tag like v0.1.0 builds the image and the Helm chart, pushes both to ghcr.io,
+# attaches an SBOM and build provenance to the image, and signs image and chart with
+# cosign (keyless: the signature names this workflow, there is no key to keep).
+#   cosign verify ghcr.io/dshakes/tokengrid:<tag> \
+#     --certificate-identity-regexp '^https://github.com/dshakes/tokengrid/' \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com
 on:
   push: { tags: ["v*"] }
-permissions: { contents: read, packages: write }
+permissions: { contents: read, packages: write, id-token: write }
 
 jobs:
   image:
     runs-on: ubuntu-24.04
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
     steps:
       - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: sigstore/cosign-installer@v4
       - run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - run: |
-          docker build -t ghcr.io/${{ github.repository }}:${{ github.ref_name }} -t ghcr.io/${{ github.repository }}:latest .
-          docker push --all-tags ghcr.io/${{ github.repository }}
-      - run: |
+      - name: Build, push, attach SBOM and provenance
+        run: |
+          docker buildx build --push --sbom=true --provenance=mode=max \
+            -t "$IMAGE:$GITHUB_REF_NAME" -t "$IMAGE:latest" \
+            --metadata-file meta.json .
+          echo "DIGEST=$(jq -r '."containerimage.digest"' meta.json)" >> "$GITHUB_ENV"
+      - name: Sign the image
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+      - name: Package, push and sign the chart
+        run: |
           V="${GITHUB_REF_NAME#v}"
           helm package deploy/chart --version "$V" --app-version "$V"
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-          helm push "tokengrid-$V.tgz" oci://ghcr.io/${{ github.repository_owner }}/charts
+          helm push "tokengrid-$V.tgz" oci://ghcr.io/${{ github.repository_owner }}/charts 2>&1 | tee push.log
+          CHART_DIGEST=$(sed -n 's/^Digest: //p' push.log)
+          cosign sign --yes "ghcr.io/${{ github.repository_owner }}/charts/tokengrid@$CHART_DIGEST"
