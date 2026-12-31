@@ -40,6 +40,9 @@ pub enum Event {
     },
     Verified {
         step: Step,
+        /// No request arrived while the change settled, so latency was not judged.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        no_traffic: bool,
     },
     RolledBack {
         step: Step,
@@ -69,7 +72,16 @@ pub trait Adapter {
 
 /// Says whether the fleet is still meeting its target.
 pub trait Verifier {
-    fn healthy(&self) -> impl Future<Output = Result<bool>>;
+    fn healthy(&self) -> impl Future<Output = Result<Health>>;
+}
+
+/// What the latency check found after a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    Met,
+    Missed,
+    /// No request arrived in the window: nothing was harmed, and nothing was shown.
+    NoTraffic,
 }
 
 /// Order steps so GPUs are freed before they are needed. `HTTPRoute` weights go the
@@ -132,6 +144,7 @@ pub async fn run<A: Adapter, V: Verifier>(
             trace::set("tokengrid.outcome", "stale");
             continue;
         }
+        let mut no_traffic = false;
         let outcome: Result<Option<String>> = async {
             adapter.set(&step.target, step.to).await?;
             log.push(Event::Applied { step: step.clone() });
@@ -162,14 +175,19 @@ pub async fn run<A: Adapter, V: Verifier>(
                     }
                 }
             }
-            Ok((!verifier.healthy().await?)
+            let health = verifier.healthy().await?;
+            no_traffic = health == Health::NoTraffic;
+            Ok((health == Health::Missed)
                 .then(|| "latency target missed after the change".to_owned()))
         }
         .await;
         let reason = match outcome {
             Ok(None) => {
                 trace::set("tokengrid.outcome", "verified");
-                log.push(Event::Verified { step: step.clone() });
+                log.push(Event::Verified {
+                    step: step.clone(),
+                    no_traffic,
+                });
                 continue;
             }
             Ok(Some(reason)) => reason,
@@ -234,9 +252,19 @@ mod tests {
         fail_from: u32,
     }
     impl Verifier for Health {
-        async fn healthy(&self) -> Result<bool> {
+        async fn healthy(&self) -> Result<super::Health> {
             *self.calls.borrow_mut() += 1;
-            Ok(*self.calls.borrow() < self.fail_from)
+            Ok(if *self.calls.borrow() < self.fail_from {
+                super::Health::Met
+            } else {
+                super::Health::Missed
+            })
+        }
+    }
+    struct Quiet;
+    impl Verifier for Quiet {
+        async fn healthy(&self) -> Result<super::Health> {
+            Ok(super::Health::NoTraffic)
         }
     }
     fn step(target: &str, from: i32, to: i32) -> Step {
@@ -366,5 +394,22 @@ mod tests {
             o.iter().map(|s| s.target.as_str()).collect::<Vec<_>>(),
             ["sleep", "up"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_change_with_no_traffic_is_kept_and_recorded_as_unjudged() {
+        let a = Fake::new(&[("tail", 1)]);
+        let (log, ok) = run(&[step("tail", 1, 0)], &a, &Quiet, NOW).await.unwrap();
+        assert!(ok);
+        assert_eq!(a.get("tail"), 0);
+        assert!(log.iter().any(|e| matches!(
+            e,
+            Event::Verified {
+                no_traffic: true,
+                ..
+            }
+        )));
+        let written = serde_json::to_string(&log).unwrap();
+        assert!(written.contains("\"no_traffic\":true"));
     }
 }

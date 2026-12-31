@@ -492,6 +492,8 @@ pub enum Applied {
     /// Not approved: nothing was changed.
     DryRun,
     Verified,
+    /// Applied and kept, but no request arrived while it settled: latency was not judged.
+    VerifiedNoTraffic,
     RolledBack {
         reason: String,
     },
@@ -678,6 +680,10 @@ impl<H: Hands> Operator<'_, H> {
             ),
             Applied::Verified => format!(
                 "applied and verified: {} is now {}, and the fleet still meets its latency target",
+                step.target, step.to
+            ),
+            Applied::VerifiedNoTraffic => format!(
+                "applied: {} is now {}. No requests arrived while it settled, so latency was not judged",
                 step.target, step.to
             ),
             Applied::RolledBack { reason } => {

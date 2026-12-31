@@ -494,17 +494,14 @@ struct PromHealth<'a> {
     min_share: f64,
 }
 impl Verifier for PromHealth<'_> {
-    async fn healthy(&self) -> Result<bool> {
-        // No requests in the window means nothing was harmed, and nothing was shown
-        // either: say so, since the step is then recorded as verified.
-        let share = prom::slo_share(self.url, self.le, self.window).await?;
-        if share.is_none() {
-            eprintln!(
-                "note: no requests in the {} s after the change, so latency could not be judged",
-                self.window
-            );
-        }
-        Ok(share.is_none_or(|s| s >= self.min_share))
+    async fn healthy(&self) -> Result<apply::Health> {
+        Ok(
+            match prom::slo_share(self.url, self.le, self.window).await? {
+                None => apply::Health::NoTraffic,
+                Some(share) if share >= self.min_share => apply::Health::Met,
+                Some(_) => apply::Health::Missed,
+            },
+        )
     }
 }
 
@@ -765,7 +762,7 @@ async fn run_tune(
             );
             cluster.set(target, v).await?;
             tokio::time::sleep(std::time::Duration::from_secs(act.settle)).await;
-            let healthy = act.health().healthy().await?;
+            let healthy = act.health().healthy().await? != apply::Health::Missed;
             let seen = p95(&act.prom, matcher, window).await?;
             trials.push(serde_json::json!({ "value": v, "p95_ttft": seen, "healthy": healthy }));
             if !healthy {
@@ -969,6 +966,9 @@ async fn apply_one(
         .find_map(|e| match e {
             apply::Event::Stale { found, .. } => Some(agent::Applied::Stale { found }),
             apply::Event::RolledBack { reason, .. } => Some(agent::Applied::RolledBack { reason }),
+            apply::Event::Verified {
+                no_traffic: true, ..
+            } => Some(agent::Applied::VerifiedNoTraffic),
             _ => None,
         })
         .unwrap_or(if ok {
@@ -1322,8 +1322,8 @@ const Q_QUEUED: &str = "sum by (pod) (min_over_time(vllm:num_requests_waiting[30
 /// already off target: a reactive scale-up is judged on readiness alone.
 struct ReadyOnly;
 impl Verifier for ReadyOnly {
-    async fn healthy(&self) -> Result<bool> {
-        Ok(true)
+    async fn healthy(&self) -> Result<apply::Health> {
+        Ok(apply::Health::Met)
     }
 }
 
