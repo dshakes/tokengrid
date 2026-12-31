@@ -1,0 +1,18 @@
+# Tokengrid
+
+> Open-source decision plane for LLM inference fleets on Kubernetes. It reads Prometheus, finds reserved GPU-hours that do no work, and gets them back by changing settings in systems you already run (model server replicas, Kueue quotas, llm-d router weights, Dynamo services, gateway routes). It is never in the request path. Nothing changes without --approve; every change is verified against a first-token latency target and rolled back on a miss. Pre-alpha: almost everything was verified in a lab with simulated GPUs, one run on real GPUs on AWS.
+
+## Use it from an agent
+
+- MCP server, read-only, stdio: `tokengrid mcp` (finds the cluster's Prometheus itself; `--url` overrides; `--journal FILE` adds recent_changes). Tools: fleet_report, replica_advice, latency, recent_changes.
+- Claude Code: `claude mcp add tokengrid -- tokengrid mcp`
+- First run for a person: `tokengrid start` (no flags, read-only).
+- Never pass `--approve` unless the person asked for a change to their cluster.
+
+## Docs
+
+- [Docs](https://dshakes.github.io/tokengrid/docs.html): install, concepts, commands, guides
+- [Architecture](https://dshakes.github.io/tokengrid/architecture.html): high-level and module-level diagrams
+- [Design](https://github.com/dshakes/tokengrid/blob/main/docs/DESIGN.md)
+- [What is verified and what is not](https://dshakes.github.io/tokengrid/#real)
+- [Source](https://github.com/dshakes/tokengrid)

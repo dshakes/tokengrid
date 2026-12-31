@@ -11,6 +11,8 @@
 .toc { position: sticky; top: 88px; align-self: start; max-height: calc(100vh - 110px); overflow-y: auto; display: grid; gap: 14px; font-size: .92rem; }
 .toc input { width: 100%; padding: 9px 12px; border-radius: 3px; border: 1px solid var(--line); background: var(--card); color: var(--ink); font: inherit; }
 .toc nav { display: grid; gap: 2px; }
+.docs .pilots { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); } .docs .pilot { margin-top: 14px; } .docs .wire { display: none; }
+.docs td .codebox pre { font-size: .8rem; }
 .toc b { font: 600 .7rem/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--mute); margin: 12px 0 6px; }
 .toc a { text-decoration: none; color: var(--mute); padding: 5px 10px; border-left: 2px solid transparent; }
 .toc a:hover { color: var(--ink); }
@@ -39,7 +41,7 @@ td:first-child { font-weight: 500; }
 <body>
 <header class="nav"><div class="wrap">
   <a class="brand" href="./"><i aria-hidden="true"><b></b><b></b><b class="s"></b><b></b><b class="s"></b><b class="b"></b><b class="s"></b><b class="s"></b><b class="c"></b></i>tokengrid</a>
-  <nav><a class="opt" href="./#how">How it works</a><a class="opt" href="./#gate">Safety</a><a class="opt" href="./#features">Features</a><a class="opt" href="./#real">Status</a><a class="opt2" href="architecture.html">Architecture</a><a href="docs.html" aria-current="page">Docs</a><a class="opt2" href="https://github.com/dshakes/tokengrid">GitHub</a></nav>
+  <nav><a class="opt" href="./#gap">Why</a><a class="opt" href="./#how">How</a><a class="opt" href="./#gate">Safety</a><a class="opt" href="./#features">Proof</a><a class="opt2" href="architecture.html">Architecture</a><a href="docs.html" aria-current="page">Docs</a><a class="opt2" href="https://github.com/dshakes/tokengrid">GitHub</a></nav>
   <button class="icon-btn" id="theme" aria-label="Switch between light and dark">◐</button>
 </div></header>
 
@@ -53,8 +55,10 @@ td:first-child { font-weight: 500; }
 <section id="overview" data-group="Start here">
   <p class="eyebrow">Docs</p>
   <h1>Tokengrid docs</h1>
-  <p class="lede">Tokengrid is a decision plane for LLM inference. It reads your fleet's metrics, works out what should run where, and changes the systems you already run: model server replicas, Kueue quotas, llm-d router weights, Dynamo services and gateway routes.</p>
-  <div class="callout">Three things hold everywhere. Requests never pass through Tokengrid. Nothing changes without <code>--approve</code>. Every change is verified against your latency target and rolled back on a miss.</div>
+  <p class="lede">Tokengrid finds the GPU-hours your inference fleet reserves and never uses, and gets them back. It sits above the systems you already run and writes settings into them. Switch the picture between the three states.</p>
+  <div class="seg" id="stk-seg" role="group" aria-label="State of the stack"><button data-k="today">Today</button><button data-k="with">With Tokengrid</button><button data-k="off">Tokengrid stopped</button></div>
+  <div class="stk" id="stk" aria-live="polite"></div>
+  <div class="callout" style="margin-top:22px">Three things hold everywhere. Requests never pass through Tokengrid. Nothing changes without <code>--approve</code>. Every change is verified against your latency target and rolled back on a miss.</div>
   <div class="callout warn">Pre-alpha. Nearly everything here ran in a lab with simulated GPUs; one run was made on real GPUs on AWS. <a href="./#real">What is real today</a>.</div>
 </section>
 
@@ -79,7 +83,7 @@ Finish by telling me what share of my GPU-hours is idle and the first command yo
       <div class="codebox"><pre>git clone https://github.com/dshakes/tokengrid && cd tokengrid
 lab/up.sh
 KUBECONFIG=lab/.kubeconfig cargo run --release -- start</pre></div>
-      <p>More: <a href="#quickstart">Quick start</a>, <a href="#lab">what each lab script proves</a>.</p>
+      <p>More: <a href="#lab">what each lab script proves</a>.</p>
     </div></div>
     <div class="step"><div>
       <h3>Install it in your cluster, proposing only</h3>
@@ -108,43 +112,48 @@ tokengrid --curves curves/ operate "Free as many GPUs for batch work as is safe.
 
 <section id="install" data-group="Start here">
   <h2>Install</h2>
-  <p>Tokengrid is one Rust binary. It talks to Prometheus over HTTP and to Kubernetes through your current kubeconfig context, or in-cluster credentials.</p>
-  <div class="codebox"><pre>cargo install --git https://github.com/dshakes/tokengrid tokengrid
-tokengrid --version</pre></div>
+  <p>One binary. Pick the way you already install things; every release artifact is signed and has a checksum.</p>
+  <div class="tablewrap"><table>
+    <tr><th>How</th><th>Command</th></tr>
+    <tr><td>Install script<br><span class="cap">macOS and Linux, x86_64 and arm64; checks the sha256</span></td><td><div class="codebox"><pre>curl -fsSL https://raw.githubusercontent.com/dshakes/tokengrid/main/install.sh | sh</pre></div></td></tr>
+    <tr><td>Homebrew</td><td><div class="codebox"><pre>brew tap dshakes/tokengrid https://github.com/dshakes/tokengrid
+brew install tokengrid</pre></div></td></tr>
+    <tr><td>Binary download</td><td><a href="https://github.com/dshakes/tokengrid/releases/latest">GitHub releases</a>: a <code>.tar.gz</code> per platform, <code>sha256sums.txt</code> and a cosign bundle for each file</td></tr>
+    <tr><td>Container</td><td><div class="codebox"><pre>docker run --rm ghcr.io/dshakes/tokengrid:v0.0.2 --version</pre></div></td></tr>
+    <tr><td>Kubernetes (Helm)</td><td><div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.2 \
+  --set prometheus=http://prometheus:9090</pre></div></td></tr>
+    <tr><td>From source</td><td><div class="codebox"><pre>cargo install --git https://github.com/dshakes/tokengrid tokengrid</pre></div></td></tr>
+  </table></div>
+  <div class="callout warn">The script, Homebrew and download rows start with release v0.0.3, which is not tagged yet; until then use the container, Helm or source.</div>
+  <p>Then <code>tokengrid start</code>. It talks to Prometheus over HTTP and to Kubernetes through your current kubeconfig context, or in-cluster credentials.</p>
+  <h3 id="agents">Use it from your coding agent</h3>
+  <p>Tokengrid is an MCP server. One line gives Claude Code, Cursor or Codex your fleet as read-only tools: <code>fleet_report</code>, <code>replica_advice</code>, <code>latency</code> and, with <code>--journal</code>, <code>recent_changes</code>. With no <code>--url</code> it finds the Prometheus in your cluster itself.</p>
+  <div class="tablewrap"><table>
+    <tr><th>Agent</th><th>Set-up</th></tr>
+    <tr><td>Claude Code</td><td><div class="codebox"><pre>claude mcp add tokengrid -- tokengrid mcp</pre></div></td></tr>
+    <tr><td>Cursor<br><span class="cap">.cursor/mcp.json</span></td><td><div class="codebox"><pre>{ "mcpServers": { "tokengrid": { "command": "tokengrid", "args": ["mcp"] } } }</pre></div></td></tr>
+    <tr><td>Codex<br><span class="cap">~/.codex/config.toml</span></td><td><div class="codebox"><pre>[mcp_servers.tokengrid]
+command = "tokengrid"
+args = ["mcp"]</pre></div></td></tr>
+  </table></div>
+  <p>Then ask it in your own words: <i>"Which of my models are holding GPUs and serving nothing?"</i> The server cannot change anything; changes go through <code>apply</code> or <code>operate</code>, with <code>--approve</code>.</p>
   <h3>What it needs from your cluster</h3>
   <div class="tablewrap"><table>
     <tr><th>Need</th><th>Why</th><th>Check</th></tr>
     <tr><td>Prometheus</td><td>Every reading comes from it</td><td rowspan="4"><code>tokengrid doctor --url $PROM --namespace &lt;ns&gt;</code> prints one line per need and says what to fix</td></tr>
-    <tr><td>NVIDIA DCGM exporter metrics</td><td>Which GPU is which type, and which pod holds it</td></tr>
-    <tr><td>vLLM metrics on the model servers</td><td>Tokens served and first-token latency</td></tr>
+    <tr><td>GPU metrics: NVIDIA DCGM exporter, or AMD's exporter with <code>--gpu-vendor amd</code></td><td>Which GPU is which type, and which pod holds it</td></tr>
+    <tr><td>vLLM or SGLang metrics on the model servers</td><td>Tokens served and first-token latency. <code>--model-server sglang</code> reads SGLang's names (mapped from its source, not yet run against a server)</td></tr>
     <tr><td>A first-token histogram bucket at your target</td><td>The latency check counts requests inside that bucket</td></tr>
     <tr><td>Claude API credentials</td><td>Only for <code>operate</code>, <code>ask</code> and <code>--agent</code></td><td><code>ant auth login</code>, or set <code>ANTHROPIC_API_KEY</code>. <a href="https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart">ant CLI</a></td></tr>
   </table></div>
   <p>Label names differ between installs. The joins Tokengrid uses are in <a href="https://github.com/dshakes/tokengrid/blob/main/crates/tokengrid/src/prom.rs"><code>prom.rs</code></a>. Set <code>PROM_TOKEN</code> for bearer auth.</p>
 </section>
 
-<section id="quickstart" data-group="Start here">
-  <h2>Quick start: the lab on your laptop</h2>
-  <p>The lab is a local kind cluster with eight simulated GPUs (four A100, four L40S), the llm-d router, llm-d's GPU-free vLLM simulator, Kueue, a LiteLLM gateway and Prometheus. It needs Docker, kind, kubectl, helm, a Rust toolchain and <code>uv</code>.</p>
-  <ol>
-    <li><b>Bring it up.</b> About five minutes the first time.
-      <div class="codebox"><pre>git clone https://github.com/dshakes/tokengrid && cd tokengrid
-lab/up.sh
-kubectl -n lab port-forward deploy/prometheus 19090:9090 &
-alias tg="cargo run --release --"; P=http://127.0.0.1:19090</pre></div></li>
-    <li><b>Say start.</b> With no flags it finds the lab's Prometheus and model servers itself, connects, checks what it needs, shows the idle share and prints your next commands. In a terminal with Claude API credentials it then answers questions.
-      <div class="codebox"><pre>KUBECONFIG=lab/.kubeconfig tg start</pre></div></li>
-    <li><b>See where the GPU-hours go.</b>
-      <div class="codebox"><pre>tg prom --url $P --hours 1</pre></div></li>
-    <li><b>Give the agent a goal.</b> Without <code>--approve</code> it plans and reports, and changes nothing.
-      <div class="codebox"><pre>ant auth login   # or set ANTHROPIC_API_KEY
-tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom $P</pre></div></li>
-  </ol>
-  <p>The lab's own kubeconfig is <code>lab/.kubeconfig</code>; your other contexts are not touched. <code>lab/up.sh down</code> deletes the cluster.</p>
-</section>
 
 <section id="concepts" data-group="Understand">
   <h2>Concepts</h2>
+  <p>One loop, four stages. Pick a stage to see what it reads, what it writes, what guards it and what a recorded run showed.</p>
+  <div id="d-loop" style="margin:18px 0 28px"></div>
   <div class="tablewrap"><table>
     <tr><th>Term</th><th>Meaning</th></tr>
     <tr><td>Sample</td><td>One GPU in one five-minute step: its type, the pod and model on it, tokens served, and whether first-token latency met the target.</td></tr>
@@ -160,6 +169,14 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
   </table></div>
 </section>
 
+<section id="architecture" data-group="Understand">
+  <h2>Architecture</h2>
+  <p>The architecture has its own page, all of it interactive: pick a mode, a module or a step and the diagram answers.</p>
+  <div class="chips">
+    <a class="chip" href="architecture.html#hld">High level: five modes</a><a class="chip" href="architecture.html#agents">Agents and the gate</a><a class="chip" href="architecture.html#modules">Module map</a><a class="chip" href="architecture.html#seq">Six sequences</a><a class="chip" href="architecture.html#change">Life of a change</a><a class="chip" href="architecture.html#data">Data model</a><a class="chip" href="architecture.html#trust">Trust boundaries</a><a class="chip" href="architecture.html#deploy">Deployment</a><a class="chip" href="architecture.html#fail">Failure behaviour</a>
+  </div>
+</section>
+
 <section id="agent" data-group="Understand">
   <h2>The operator agent</h2>
   <p><code>operate</code> takes a goal in plain words. The agent reads the fleet report, its own earlier runs from the journal and live latency. It asks the planner for changes, makes one, reads the result, and decides the next. It finishes with a report: what it did, whether the goal was met, what to measure next, and the risks.</p>
@@ -168,6 +185,8 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
   --namespace models --prom $PROM --batch-quota batch/a100=NVIDIA-A100-SXM4-40GB --approve</pre></div>
   <h3 id="gate">The gate</h3>
   <p>The agent has one tool that writes, and code decides whether each call goes through.</p>
+  <p>Step through three cases: a change that is accepted, one asked for out of order, and what happens after a rollback.</p>
+  <div id="d-gate" style="margin:18px 0 28px"></div>
   <div class="tablewrap"><table>
     <tr><th>Rule</th><th>Detail</th></tr>
     <tr><td>Where a change may come from</td><td>A step from the planner's latest plan, which is refused when replay shows it serving demand worse than today. Or a value inside a range you passed: <code>--allow hot=1..3</code>.</td></tr>
@@ -283,6 +302,7 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
 <section id="forecast" data-group="Guides">
   <h2>Sleep and wake on a forecast</h2>
   <p>With <code>--forecast-mins</code>, a model with nothing expected in the horizon is scaled to zero, and one that is asleep with demand due is woken. The forecast is seasonal-naive: the most demand seen at the same point of any earlier period in the window, with one five-minute step of slack either side.</p>
+  <div id="d-soak" style="margin:18px 0 28px"></div>
   <div class="codebox"><pre>tokengrid --curves curves/ --forecast-mins 15 --season-mins 1440 \
   run --namespace models --prom $PROM --approve</pre></div>
   <ul>
@@ -312,6 +332,7 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
 <section id="clusters" data-group="Guides">
   <h2>Across clusters</h2>
   <p><code>place</code> reads several clusters, ranks each place a model already runs by GPU price over measured capacity, and fills the cheapest first. It writes one plan per cluster and the share of each model's traffic per cluster. Each cluster applies its own plan with its own credentials.</p>
+  <div id="d-fleet" style="margin:18px 0 28px"></div>
   <div class="codebox"><pre>tokengrid --curves curves/ place --url east=$P_EAST --url west=$P_WEST --prices prices.json --out plans/
 
 # grow where traffic is going, move the traffic, then shrink behind it
@@ -353,6 +374,8 @@ KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAS
     <tr><td><code>curves.configMap</code></td><td>empty</td><td>ConfigMap of capacity curves (<code>kubectl create configmap tokengrid-curves --from-file=curves/</code>). Without curves the controller proposes nothing.</td></tr>
     <tr><td><code>journal.persistentVolumeClaim</code></td><td>empty</td><td>Keep the journal across restarts.</td></tr>
   </table></div>
+  <h3>Where the trust boundaries are</h3>
+  <div id="d-trust" style="margin:18px 0 28px"></div>
   <h3>What it is allowed to do</h3>
   <p>In its namespace: read and list pods, read replica sets, patch Deployments and their scale, update ConfigMaps and DynamoGraphDeployments. With <code>rbac.kueue</code>: update ClusterQueues. With <code>rbac.autoscalers</code>: patch HPAs and KEDA ScaledObjects. With <code>measure.jobConfigMap</code>: create, read and delete Jobs and read pod logs. Otherwise it cannot delete anything or create pods, and it never reads Secrets through the API. Kubernetes cannot narrow <code>update</code> to single objects, so the ConfigMap rule covers every ConfigMap in the namespace.</p>
 </section>
@@ -363,7 +386,7 @@ KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAS
     <li><b>Journal.</b> <code>--journal file</code> appends every proposal and result, including the agent's full transcript. <code>tokengrid journal file</code> prints <code>N entries, chain intact</code> or says where the chain breaks. With <code>--journal nats://host:4222/stream</code> the same chain lives on a replicated JetStream stream that refuses deletes: two writers cannot fork it, and a loop that cannot record a change stops making changes (<a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0008-the-journal-may-be-replicated.md">ADR 0008</a>). Credentials come from <code>NATS_CREDS</code> or <code>NATS_TOKEN</code>.</li>
     <li><b>Billed cost.</b> <code>tokengrid providers --billed --hours 24 --routes routes.json</code> adds what Anthropic and OpenAI billed beside the estimate from the gateway's counters. It reads <code>ANTHROPIC_ADMIN_KEY</code> and <code>OPENAI_ADMIN_KEY</code> from the environment, is off unless asked for, and the agent never uses it (<a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0007-billing-readers-hold-an-admin-key.md">ADR 0007</a>). Not yet checked against the real APIs.</li>
     <li><b>Tracing.</b> Set <code>OTEL_EXPORTER_OTLP_ENDPOINT</code>. One run is one trace; each agent turn is a <code>gen_ai</code> span with its token counts.</li>
-    <li><b>MCP.</b> <code>tokengrid mcp --url $PROM</code> serves <code>fleet_report</code> and <code>replica_advice</code> on standard input and output, read-only, to any agent that speaks the Model Context Protocol.</li>
+    <li><b>MCP.</b> <code>tokengrid mcp</code> serves the fleet to a coding agent, read-only. <a href="#agents">Set-up for Claude Code, Cursor and Codex</a>.</li>
   </ul>
 </section>
 
@@ -432,6 +455,10 @@ document.getElementById("filter").oninput = (e) => {
 };
 const F = (window.TG || {}).facts || {};
 [["httproute-fact", F.httproute], ["solver-fact", F.solver], ["learned-fact", F.learned], ["soak-fact", F.soakDoc], ["xc-fact", F.xcDoc], ["fleet-fact", F.fleetDoc], ["react-fact", F.reactDoc], ["investigate-fact", F.investigate], ["aws-fact", F.awsDoc], ["fleet-halt-fact", F.fleetHalt], ["hub-fact", F.hub], ["measure-job-fact", F.measureJob], ["cover-fact", F.cover]].forEach(([id, text]) => { const el = document.getElementById(id); if (text) el.innerHTML = (id === "aws-fact" ? "<b>On AWS.</b> " : id === "solver-fact" || id === "learned-fact" ? "<b>In tests.</b> " : "<b>In the lab.</b> ") + text.replace(/`([^`]+)`/g, "<code>$1</code>"); else el.remove(); });
+const G = (id) => document.getElementById(id);
+TGD.stack(G("stk"), G("stk-seg"));
+TGD.loopRecorded(G("d-loop")); TGD.gateRecorded(G("d-gate")); TGD.soakRecorded(G("d-soak"));
+TGD.fleetRecorded(G("d-fleet"), F); TGD.trust(G("d-trust"));
 window.addCopy(document);
 </script>
 </body>

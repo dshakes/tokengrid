@@ -250,4 +250,99 @@
         ${box(14, 260, 130, 52, "Prometheus", "read only", on("pm"))}${box(175, 260, 130, 52, "Kubernetes API", "RBAC", on("k8"))}${box(336, 260, 130, 52, "Gateway", "weights")}`;
     });
   };
+  /* The stack: five systems that each decide alone, then the plan above them. seg holds the three state buttons. */
+  D.stack = (el, seg) => {
+  const pilots = [
+    ["Gateway", "LiteLLM", "which route gets this request", "which cluster serves a token cheapest right now", "route weights"],
+    ["Router", "llm-d", "which pod gets this request", "whether half those pods should exist", "one scorer weight"],
+    ["Autoscaler", "HPA · KEDA", "how many replicas, from one metric", "what a replica can really serve, or what other models need", "its floor and ceiling"],
+    ["Model servers", "vLLM · Dynamo", "nothing: they run the count they are given", "the burst that is due in twenty minutes", "replicas; zero is sleep"],
+    ["Batch queue", "Kueue", "which job is admitted, inside a quota", "the GPUs serving is not using", "quota per GPU type"],
+  ];
+  const says = {
+    today: ["No one decides across these five.", "Each system is correct inside its own view. The fleet-wide questions have no owner: which model sleeps, which GPU type serves which model, when batch gets the spare GPUs."],
+    with: ["tokengrid", "Measures the fleet, makes one plan, and writes it into each system as an ordinary setting. Every write is checked against your latency target and undone on a miss."],
+    off: ["tokengrid · stopped", "Nothing breaks. Each system keeps the last value it was given and requests are served as before. Tokengrid was never in their path."],
+  };
+  el.innerHTML = `<div class="plane"><div><b class="stk-h"></b><p class="stk-p"></p></div><ol><li>Observe</li><li>Measure</li><li>Decide</li><li>Act</li></ol></div>
+    <div class="pilots">${pilots.map(([n, tool, dec, blind, set]) => `<div class="pilot"><i class="wire" aria-hidden="true"></i>
+      <header><b>${n}</b><span>${tool}</span></header>
+      <p><small>Decides</small>${dec}</p>
+      <p class="s-today"><small>Cannot see</small>${blind}</p>
+      <p class="s-with"><small>Tokengrid sets</small>${set}</p>
+      <p class="s-off"><small>Tokengrid stopped</small>keeps ${set.replace("its ", "the last ").replace(/^(route|one|replicas|quota)/, "the last $1")}</p></div>`).join("")}</div>
+    <div class="rail" aria-hidden="true"><span>apps</span><i></i><span>request path · yours · it never crosses Tokengrid</span></div>`;
+  const set = (k) => {
+    el.dataset.state = k;
+    el.querySelector(".stk-h").textContent = says[k][0]; el.querySelector(".stk-p").textContent = says[k][1];
+    [...seg.children].forEach((b) => b.setAttribute("aria-pressed", b.dataset.k === k));
+  };
+  seg.onclick = (e) => { const b = e.target.closest("button"); if (b) set(b.dataset.k); };
+  set("today");
+  };
+  /* The same diagrams with the recorded numbers filled in, for any page that loads data/run.js. */
+  D.loopRecorded = (el) => {
+    const TG = window.TG || {}, F = TG.facts || {}, r = TG.report, bt = TG.backtest, op = TG.operate && TG.operate.operate, pct = (x) => Math.round(100 * x) + "%";
+  const done = op ? op.changes.map((c) => `\`${c.step.target}\` ${c.step.from} → ${c.step.to} ${c.outcome.replace("_", " ")}`).join("; ") + "." : "";
+  D.loop(el, [
+    { name: "Observe", line: "read the metrics",
+      reads: "GPU use and type from the NVIDIA DCGM exporter; tokens and first-token latency from vLLM; requests per route from the gateway. All through your Prometheus.",
+      writes: "Nothing.", guard: "Read-only. `doctor` tells you which metric or label is missing before anything else runs.",
+      rec: r ? `**${r.gpu_hours.toFixed(1)}** reserved GPU-hours sorted into five buckets: **${pct(r.hours.working / r.gpu_hours)}** were working.` : "",
+      adapters: ["Prometheus", "DCGM exporter", "vLLM metrics", "LiteLLM metrics"], cmd: "tokengrid prom --url $PROM --hours 24" },
+    { name: "Measure", line: "load test → curve",
+      reads: "A stepped load test of one model on one GPU type: tokens per second against first-token latency.",
+      writes: "A capacity curve: a file, or a ConfigMap when the test runs as a Job in the cluster.", guard: "The Job has a 30-minute limit and is deleted afterwards. A model with no curve is never resized on a guess.",
+      rec: F.measureJob || F.measure || "", adapters: ["inference-perf", "Kubernetes Job", "ConfigMap"],
+      cmd: "tokengrid curve sweep/hot --model lab/hot --gpu-type NVIDIA-A100 > curves/hot.json" },
+    { name: "Decide", line: "plan, replayed",
+      reads: "Curves, the demand forecast, prices, and the journal of earlier runs.",
+      writes: "A plan: a JSON file you can read. Nothing in the cluster.", guard: "The plan is replayed against real traffic and refused if it would serve demand worse than today (exit 4).",
+      rec: bt ? `**${bt.groups.length}** model and GPU pairs replayed, **${bt.regressions}** regressions. ` + (F.xc || "") : F.xc || "",
+      adapters: ["forecast", "replay", "placement", "operator agent"], cmd: "tokengrid --advise curves/ prom --url $PROM --backtest > advice.json" },
+    { name: "Act", line: "verified change",
+      reads: "The live value from the cluster, never a lagging metric.",
+      writes: "Replicas (zero is sleep), HPA and KEDA bounds, Kueue quota, an llm-d scorer weight, a Dynamo service's replicas, gateway route weights.",
+      guard: "One change at a time. Wait, read p95 first-token latency, roll back on a miss. Every step is appended to a hash-chained journal.",
+      rec: done, adapters: ["Deployments", "HPA · KEDA", "Kueue", "llm-d", "NVIDIA Dynamo", "LiteLLM"],
+      cmd: "tokengrid apply advice.json --namespace models --prom $PROM --journal journal.jsonl --approve" },
+  ]);
+
+  };
+  D.gateRecorded = (el) => {
+    const TG = window.TG || {}, F = TG.facts || {}, r = TG.report, bt = TG.backtest, op = TG.operate && TG.operate.operate, pct = (x) => Math.round(100 * x) + "%";
+  /* The gate. The first and third scenarios are recorded runs; the second is the gate's unit test. */
+  const first = op && op.changes[1] ? op.changes[1].step : { target: "hot", from: 3, to: 2 };
+  const ask = `\`${first.target}\` ${first.from} → ${first.to}`;
+  D.gate(el, [
+    { name: "Accepted", steps: [
+      { text: `The agent proposes ${ask} and gives its reason.`, pos: 0, msg: "proposed" },
+      { text: "The gate checks the step. All four hold.", pos: 1, checks: [1, 1, 1, 1], msg: "allowed" },
+      { text: "Applied: one Deployment patched, nothing else.", pos: 2, checks: [1, 1, 1, 1], msg: "applied" },
+      { text: "Verified: p95 first-token latency stayed inside the 1.0 s target.", pos: 3, cls: "ok", checks: [1, 1, 1, 1], msg: "verified" },
+      { text: "Journaled, chained to the entry before it. The agent gets the result and decides the next step.", pos: 4, cls: "ok", checks: [1, 1, 1, 1], msg: "recorded · hash chained" },
+    ] },
+    { name: "Out of order", steps: [
+      { text: "The plan for `lab/xc` has ordered steps: grow where traffic is going, move the weights, then shrink.", pos: 0, msg: "plan: grow → move → shrink" },
+      { text: "The agent asks for the last step first: shrink east.", pos: 0, msg: "proposed out of order" },
+      { text: "The gate refuses. Nothing was written.", pos: 1, cls: "bad", stop: 1, checks: [1, 0, 1, 1], msg: "refused: the plan's steps for lab/xc go in order" },
+      { text: "The agent is told why and asks for the first step instead.", pos: 0, checks: [1, 1, 1, 1], msg: "proposed in order" },
+    ] },
+    { name: "After a rollback", steps: [
+      { text: "Told to run an overloaded model on one replica, the agent proposes the shrink. It is inside the range the goal allowed.", pos: 1, checks: [1, 1, 1, 1], msg: "allowed" },
+      { text: "Applied.", pos: 2, checks: [1, 1, 1, 1], msg: "applied" },
+      { text: "Verify: latency misses the target.", pos: 3, cls: "bad", stop: 1, checks: [1, 1, 1, 1], msg: "missed the latency target" },
+      { text: "Rolled back to the value before, and journaled as rolled back.", pos: 4, cls: "bad", stop: 1, checks: [1, 1, 1, 0], msg: "rolled back" },
+      { text: "The agent asks for another change. The gate refuses every change for the rest of the run.", pos: 1, cls: "bad", stop: 1, checks: [1, 1, 1, 0], msg: "refused: a change was rolled back in this run" },
+      { text: "The next cycle is a dry run, until a person restarts it.", pos: 0, checks: [null, null, null, 0], msg: "dry run only" },
+    ] },
+  ]);
+
+  };
+  D.soakRecorded = (el) => {
+    const TG = window.TG || {}, F = TG.facts || {}, r = TG.report, bt = TG.backtest, op = TG.operate && TG.operate.operate, pct = (x) => Math.round(100 * x) + "%";
+  /* The soak: sleep and wake times from the recorded run; the burst time is from its request log. */
+  const sk = /slept at (\d\d:\d\d), was woken at (\d\d:\d\d).*?slept again at (\d\d:\d\d)/.exec(F.soakDoc || "");
+  if (sk) D.soak(el, { from: "23:21", to: "00:16", sleeps: [sk[1], sk[3]], wakes: [sk[2]], bursts: ["23:18", "23:58"] });
+  };
 })();

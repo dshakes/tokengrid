@@ -97,6 +97,10 @@ struct Cli {
     /// (AMD's device-metrics-exporter).
     #[arg(long, global = true, value_name = "VENDOR")]
     gpu_vendor: Option<prom::GpuVendor>,
+    /// Whose metric names to read on the model servers: `vllm` (the default) or
+    /// `sglang`.
+    #[arg(long, global = true, value_name = "SERVER", default_value = "vllm")]
+    model_server: prom::ModelServer,
 }
 
 fn quantile(s: &str) -> Result<f64, String> {
@@ -1959,6 +1963,7 @@ fn main() -> Result<std::process::ExitCode> {
         cli.gpu_query.as_deref(),
         cli.gpu_vendor,
     )?);
+    prom::set_model_server(cli.model_server);
     // Before the runtime: the trace exporter owns a blocking HTTP client.
     let exporter = trace::init()?;
     let runtime = tokio::runtime::Builder::new_current_thread()

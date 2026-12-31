@@ -62,6 +62,44 @@ pub fn set_gpu_query(query: String) {
 pub fn gpu_query() -> &'static str {
     GPU_QUERY.get().map_or(Q_GPU, String::as_str)
 }
+/// Model servers whose metrics the queries can read. Every query in this crate is
+/// written with vLLM's names; [`named`] rewrites them for the others just before a
+/// query is sent, so there is one set of queries to keep right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ModelServer {
+    Vllm,
+    /// Names from `SGLang`'s `observability/metrics_collector.py`; it labels series
+    /// with `model_name` as vLLM does. Not run against an `SGLang` server.
+    Sglang,
+}
+
+static MODEL_SERVER: OnceLock<ModelServer> = OnceLock::new();
+
+/// Set the model server for this process. Only the first call counts.
+pub fn set_model_server(server: ModelServer) {
+    let _ = MODEL_SERVER.set(server);
+}
+
+/// `query`, with vLLM's metric names replaced by `server`'s.
+#[must_use]
+pub fn named(query: &str, server: ModelServer) -> std::borrow::Cow<'_, str> {
+    match server {
+        ModelServer::Vllm => query.into(),
+        ModelServer::Sglang => query
+            .replace("vllm:num_requests_running", "sglang:num_running_reqs")
+            .replace("vllm:num_requests_waiting", "sglang:num_queue_reqs")
+            .replace("vllm:", "sglang:")
+            .into(),
+    }
+}
+
+fn sent(query: &str) -> std::borrow::Cow<'_, str> {
+    named(
+        query,
+        MODEL_SERVER.get().copied().unwrap_or(ModelServer::Vllm),
+    )
+}
+
 /// A model server that has never served a request exposes no token counter, so
 /// fall back to a gauge it always exposes. Without this its GPU reads as unallocated.
 ///
@@ -264,7 +302,7 @@ async fn fetch_with(base: &str, hours: f64, le: &str, gpu_query: &str) -> Result
 
     let run = async |query: String| -> Result<Vec<Series>> {
         let mut req = client.get(url.clone()).query(&[
-            ("query", query.as_str()),
+            ("query", &*sent(&query)),
             ("start", &start.to_string()),
             ("end", &end.to_string()),
             ("step", &STEP_SECS.to_string()),
@@ -363,7 +401,7 @@ pub async fn instant_series(
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let mut req = client.get(url).query(&[("query", query)]);
+    let mut req = client.get(url).query(&[("query", &*sent(query))]);
     if let Some(t) = std::env::var("PROM_TOKEN").ok().filter(|t| !t.is_empty()) {
         req = req.bearer_auth(t);
     }
@@ -458,6 +496,17 @@ mod tests {
             "idle GPU twice, non-model pod once"
         );
         assert!((r.hours[&Bucket::ColdModel] * 12.0 - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn queries_are_renamed_for_the_model_server() {
+        assert_eq!(named(Q_TOKENS, ModelServer::Vllm), Q_TOKENS);
+        let q = named(Q_TOKENS, ModelServer::Sglang);
+        assert!(!q.contains("vllm:") && q.contains("sglang:num_running_reqs"));
+        assert_eq!(
+            named(&q_ttft_ok("1.0"), ModelServer::Sglang),
+            "sum by (pod) (increase(sglang:time_to_first_token_seconds_bucket{le=\"1.0\"}[5m]))"
+        );
     }
 
     #[test]

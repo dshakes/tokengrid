@@ -77,36 +77,60 @@ tokengrid start
 `start` finds your Prometheus and your model servers, connects itself, checks what it needs, and shows you how much of the fleet is idle. Then it stays and answers questions in plain words. It changes nothing.
 
 ```text
-Found Prometheus: service prometheus in namespace lab. Connected at http://127.0.0.1:55632.
+Found Prometheus: service prometheus in namespace lab. Connected at http://127.0.0.1:65287.
 Found 7 model server(s) in namespace lab.
 
+1. Checking what Tokengrid needs
+
 [ok  ] Prometheus answers
-[ok  ] GPU metrics
+[ok  ] GPU metrics: series from `avg_over_time(DCGM_FI_DEV_GPU_UTIL[5m]) or avg_over_time(DCGM_FI_DEV_GPU_UTIL_RATIO[5m]) * 100`
 [ok  ] model server metrics (vLLM)
 [ok  ] first-token histogram has a 1.0s bucket
+[ok  ] can read Deployments in namespace lab (needed for apply)
+[ok  ] Claude API credentials in the environment (needed for --agent)
 
-  59% of the 8.8 reserved GPU-hours in the last hour did no work.
+2. What is running (last hour)
 
-4. Ask it anything. It can read, not change.
+  model                       GPU type                   GPUs  capacity
+  lab/hot                     NVIDIA-A100-SXM4-40GB         3  not measured
+  lab/mid                     NVIDIA-L40S                   1  not measured
+  lab/tail-a                  NVIDIA-L40S                   1  not measured
+  lab/xc                      NVIDIA-L40S                   1  not measured
 
-The biggest loss was spare replicas at 2.92 GPU-hours. First action: measure lab/hot on the A100.
-It is the only model with more than one replica, and it has no capacity curve yet.
-
-you> _
+  49% of the 8.8 reserved GPU-hours in the last hour did no work.
 ```
 
-<sub>From a run against the local lab. A failed check names the fix: `[FAIL] model server metrics -> have Prometheus scrape each vLLM pod`, and `tokengrid onboard` writes that scrape configuration for you to review.</sub>
+<sub>Unedited, from a run against the local lab; it goes on to print your next commands, and in a terminal with Claude credentials it then takes questions. A failed check names the fix: `[FAIL] model server metrics -> have Prometheus scrape each vLLM pod`, and `tokengrid onboard` writes that scrape configuration for you to review.</sub>
 
 **What you need**
 
 | | |
 |---|---|
 | `kubectl` pointing at the cluster | Read access is enough. `start` uses it to find and reach Prometheus. |
-| Prometheus in the cluster | Scraping the NVIDIA DCGM exporter and vLLM. If it is not, `start` says exactly what is missing. |
-| A Rust toolchain | To install. Or use the image: `ghcr.io/dshakes/tokengrid:v0.0.2`. |
+| Prometheus in the cluster | Scraping GPU metrics (NVIDIA DCGM exporter, or AMD's with `--gpu-vendor amd`) and the model servers (vLLM, or SGLang with `--model-server sglang`). If it is not, `start` says exactly what is missing. |
 | Claude API credentials (optional) | Only for the questions and the agents: `ant auth login`, or set `ANTHROPIC_API_KEY`. |
 
-**Or hand it to your coding agent.** Paste this into Claude Code, Cursor or Codex:
+**Other ways to install**
+
+| | |
+|---|---|
+| Install script | `curl -fsSL https://raw.githubusercontent.com/dshakes/tokengrid/main/install.sh \| sh` (macOS and Linux, x86_64 and arm64; checks the sha256) |
+| Homebrew | `brew tap dshakes/tokengrid https://github.com/dshakes/tokengrid && brew install tokengrid` |
+| Binary download | [GitHub releases](https://github.com/dshakes/tokengrid/releases): a tarball per platform, `sha256sums.txt`, a cosign bundle for each |
+| Container | `docker run --rm ghcr.io/dshakes/tokengrid:v0.0.2 --version` |
+| Kubernetes | `helm install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.2` |
+
+<sub>The script, Homebrew and download rows start with release v0.0.3, which is not tagged yet; until then use the container, Helm or source.</sub>
+
+**Use it from your coding agent.** Tokengrid is an MCP server: one line gives Claude Code, Cursor or Codex your fleet as read-only tools (`fleet_report`, `replica_advice`, `latency`, `recent_changes`). It finds your Prometheus itself.
+
+```sh
+claude mcp add tokengrid -- tokengrid mcp
+```
+
+Then ask in your own words: "which of my models hold GPUs and serve nothing?" [Cursor and Codex set-up](https://dshakes.github.io/tokengrid/docs.html#agents).
+
+**Or have the agent do the whole first run.** Paste this into Claude Code, Cursor or Codex:
 
 ```text
 Install Tokengrid (cargo install --git https://github.com/dshakes/tokengrid tokengrid) and run

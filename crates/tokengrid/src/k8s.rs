@@ -27,8 +27,13 @@ use kube::api::{
 use crate::apply::Adapter;
 
 fn serves_a_model(c: &Container) -> bool {
-    c.image.as_deref().is_some_and(|i| i.contains("vllm"))
-        || c.args.iter().flatten().any(|a| a == "--model")
+    c.image
+        .as_deref()
+        .is_some_and(|i| i.contains("vllm") || i.contains("sglang"))
+        || c.args
+            .iter()
+            .flatten()
+            .any(|a| a == "--model" || a == "--model-path")
 }
 
 /// What a first run needs to know and should not have to be told.
