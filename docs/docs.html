@@ -90,14 +90,14 @@ KUBECONFIG=lab/.kubeconfig cargo run --release -- start</pre></div>
     <div class="step"><div>
       <h3>Install it in your cluster, proposing only</h3>
       <p>The chart gives it the least access it can work with: it cannot delete, create pods or read Secrets. As installed it writes plans and changes nothing.</p>
-      <div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.4 \
+      <div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.5 \
   --set prometheus=http://prometheus:9090</pre></div>
       <p>More: <a href="#deploy">Run it in the cluster</a>.</p>
     </div></div>
     <div class="step"><div>
       <h3>Let it act</h3>
       <p>When the plans look right, approve. Every change is then verified against your latency target and rolled back on a miss; the journal records each one.</p>
-      <div class="codebox"><pre>helm -n &lt;your models&gt; upgrade tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.4 \
+      <div class="codebox"><pre>helm -n &lt;your models&gt; upgrade tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.5 \
   --reuse-values --set approve=true</pre></div>
       <p>More: <a href="#concepts">Concepts</a>, <a href="#records">Records</a>.</p>
     </div></div>
@@ -122,8 +122,8 @@ tokengrid --curves curves/ operate "Free as many GPUs for batch work as is safe.
 brew trust --formula dshakes/tokengrid/tokengrid
 brew install tokengrid</pre></div></td></tr>
     <tr><td>Binary download</td><td><a href="https://github.com/dshakes/tokengrid/releases/latest">GitHub releases</a>: a <code>.tar.gz</code> per platform, <code>sha256sums.txt</code> and a cosign bundle for each file</td></tr>
-    <tr><td>Container</td><td><div class="codebox"><pre>docker run --rm ghcr.io/dshakes/tokengrid:v0.0.4 --version</pre></div></td></tr>
-    <tr><td>Kubernetes (Helm)</td><td><div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.4 \
+    <tr><td>Container</td><td><div class="codebox"><pre>docker run --rm ghcr.io/dshakes/tokengrid:v0.0.5 --version</pre></div></td></tr>
+    <tr><td>Kubernetes (Helm)</td><td><div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.5 \
   --set prometheus=http://prometheus:9090</pre></div></td></tr>
     <tr><td>From source</td><td><div class="codebox"><pre>cargo install --git https://github.com/dshakes/tokengrid tokengrid</pre></div></td></tr>
   </table></div>
@@ -360,7 +360,7 @@ KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAS
 <section id="deploy" data-group="Guides">
   <h2>Run it in the cluster</h2>
   <p>The image is distroless and runs as a non-root user with a read-only root filesystem. As installed it only proposes.</p>
-  <div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.4 \
+  <div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.5 \
   --set prometheus=http://prometheus:9090</pre></div>
   <p>Without Helm: <code>kubectl -n &lt;your models&gt; apply -f deploy/tokengrid.yaml</code>, which is the chart rendered with its defaults.</p>
   <div class="tablewrap"><table>

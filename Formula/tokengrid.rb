@@ -4,7 +4,7 @@ class Tokengrid < Formula
   homepage "https://dshakes.github.io/tokengrid/"
   # ponytail: builds from source at the tag, so no per-platform checksums to keep in step
   # with each release. Switch to the release tarballs if build time becomes a complaint.
-  url "https://github.com/dshakes/tokengrid.git", tag: "v0.0.4"
+  url "https://github.com/dshakes/tokengrid.git", tag: "v0.0.5"
   license "Apache-2.0"
   head "https://github.com/dshakes/tokengrid.git", branch: "main"
 
