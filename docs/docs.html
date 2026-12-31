@@ -276,9 +276,7 @@ KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAS
 <section id="deploy" data-group="Guides">
   <h2>Run it in the cluster</h2>
   <p>The image is distroless and runs as a non-root user with a read-only root filesystem. As installed it only proposes.</p>
-  <div class="codebox"><pre>docker build -t &lt;your registry&gt;/tokengrid:0.0.1 . && docker push &lt;your registry&gt;/tokengrid:0.0.1
-helm -n &lt;your models&gt; install tokengrid deploy/chart \
-  --set image.repository=&lt;your registry&gt;/tokengrid --set image.tag=0.0.1 \
+  <div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.1 \
   --set prometheus=http://prometheus:9090</pre></div>
   <p>Without Helm: <code>kubectl -n &lt;your models&gt; apply -f deploy/tokengrid.yaml</code>, which is the chart rendered with its defaults.</p>
   <div class="tablewrap"><table>

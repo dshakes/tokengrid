@@ -150,12 +150,11 @@ tokengrid start --url http://prometheus:9090 --namespace <your models>
 To run it in the cluster, with only the access it uses (it cannot delete, create pods or read secrets):
 
 ```sh
-docker build -t <your registry>/tokengrid:0.0.1 . && docker push <your registry>/tokengrid:0.0.1
-helm -n <your models> install tokengrid deploy/chart \
-  --set image.repository=<your registry>/tokengrid --set image.tag=0.0.1 --set prometheus=http://prometheus:9090
+helm -n <your models> install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.1 \
+  --set prometheus=http://prometheus:9090
 ```
 
-Give it your capacity curves as a ConfigMap (`--set curves.configMap=<name>`); without them it has nothing to size on. As installed it only proposes. `--set approve=true` lets it act; `--set goal="..."` runs the operator agent on a loop. Without Helm, `deploy/tokengrid.yaml` is the same chart rendered with its defaults. There is no published image yet: tagging a release builds the image and the chart. [Every value and what the service account may do](https://dshakes.github.io/tokengrid/docs.html#deploy).
+Give it your capacity curves as a ConfigMap (`--set curves.configMap=<name>`); without them it has nothing to size on. As installed it only proposes. `--set approve=true` lets it act; `--set goal="..."` runs the operator agent on a loop. Without Helm, `deploy/tokengrid.yaml` is the same chart rendered with its defaults. The image is `ghcr.io/dshakes/tokengrid:v0.0.1`; to build your own, `docker build` the repository and set `image.repository` and `image.tag`. [Every value and what the service account may do](https://dshakes.github.io/tokengrid/docs.html#deploy).
 
 It expects the NVIDIA DCGM exporter and vLLM metrics in Prometheus. Label names vary between installs; the joins are in [crates/tokengrid/src/prom.rs](crates/tokengrid/src/prom.rs). The agent calls `claude-opus-5-6` with a hard token cap per run (`--agent-max-tokens`).
 
@@ -178,7 +177,7 @@ It expects the NVIDIA DCGM exporter and vLLM metrics in Prometheus. Label names 
 | Providers | Cheapest-first split, applied to a LiteLLM gateway; requests, failures and tokens per provider read from the gateway's metrics | lab, CI | Provider billing APIs; gateways other than LiteLLM |
 | Global | Placement across clusters and GPU types, with optional cover for losing a cluster; what to reserve | lab with two clusters: measured, placed, applied, traffic moved; the fleet agent run from the chart as an in-cluster hub | A solver in place of the greedy placement |
 | Agent | Operates toward a goal in one cluster or across several, one gated and verified change at a time; investigates a rollback without being able to change anything; reads its earlier runs; can run your load test; answers questions | lab, live runs: a rollback, a two-cycle continuous run, its own load test, a run from inside the cluster, one run that moved a model across two clusters, and an investigation of a real rollback; the gate in unit tests; one run on real GPUs on AWS; a forced fleet halt across two clusters; its load test run as a Job in the cluster | Continuous mode run for days; measurement from inside the cluster |
-| Deploy | Non-root image pinned by digest, Helm chart, least-privilege RBAC, runs as a controller in the cluster | lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI | A published image and chart (built when a release is tagged) |
+| Deploy | Non-root image pinned by digest, Helm chart, least-privilege RBAC, runs as a controller in the cluster | lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI; image and chart v0.0.1 published to ghcr.io | Signed images and an SBOM on the release |
 | Records | Hash-chained journal, OpenTelemetry traces, MCP server | lab | A replicated event log |
 <!-- status:end -->
 

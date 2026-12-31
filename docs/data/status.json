@@ -44,8 +44,8 @@
  [
   "Deploy",
   "Non-root image pinned by digest, Helm chart, least-privilege RBAC, runs as a controller in the cluster",
-  "lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI",
-  "A published image and chart (built when a release is tagged)"
+  "lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI; image and chart v0.0.1 published to ghcr.io",
+  "Signed images and an SBOM on the release"
  ],
  [
   "Records",
