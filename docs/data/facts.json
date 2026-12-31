@@ -98,7 +98,75 @@
  "awsDoc": "One run on AWS (EKS, one g5.xlarge and one g4dn.xlarge, about 75 minutes): vLLM 0.36.0 serving Qwen2.5 1.5B Instruct, NVIDIA DCGM exporter 4.10.0. Measured capacity inside a 1-second first-token target: at least 4,241 tokens/s on the A10G (the load generator topped out first) and 875 on the T4. `place` put the model on the A10G, $1.53 to $1.01 an hour. The operator agent freed the idle T4 in one verified change (6 turns, 30,659 tokens). Waking it took 106 seconds from pod creation to ready. Asking for a second A10G replica was rolled back with the scheduler's reason. The manifests and the two curves are in `lab/aws/`.",
  "bounds": "Run live: raising an HPA's floor to 2 was verified and the HPA added the replica; a ceiling below the floor was refused and rolled back. The same on a KEDA 2.21.2 ScaledObject.",
  "fleetHalt": "Forced live: with the destination cluster cordoned, the fleet agent's first change (west 0 to 4 replicas) was **rolled back** with the scheduler's reason, it was refused any further change, and replicas and gateway weights in both clusters were as before. `lab/fleet-halt.sh` repeats it.",
- "hub": "Installed from the chart in the east lab cluster with one service-account kubeconfig per cluster, the hub's first run read both clusters and journaled its result. Its credentials can patch Deployments in its namespace and cannot read Secrets or touch another namespace. `lab/hub.sh` repeats it.",
+ "hub": "The published v0.0.1 image and chart, installed in the east lab cluster with one service-account kubeconfig per cluster and told to keep `lab/xc` servable if either cluster is lost: it woke **4** replicas in west and moved the gateway from 100 : 0 to **67 : 33**, three verified changes in 10 turns and 71,266 tokens, journal intact. Its credentials can patch Deployments in its namespace and cannot read Secrets or touch another namespace. `lab/hub.sh` repeats it.",
  "measureJob": "Run live twice: the agent found `lab/tail-a` without a curve, ran the Job, read **222** and then **205** tokens/s per replica from its log, saved the curve to the ConfigMap, and the Job was deleted. `lab/measure-job.sh` repeats it.",
- "cover": "On the two lab clusters' metrics: without cover the plan runs `lab/xc` only in east ($6.20 an hour); with `--survive-loss` it also keeps **4** replicas in west and splits traffic **67 : 33**, for $7.40. The plan was computed, not applied."
+ "cover": "On the two lab clusters: without cover the plan runs `lab/xc` only in east; with `--survive-loss` the in-cluster hub kept **4** replicas in west and split traffic **67 : 33**, each change verified.",
+ "httproute": "Run in the lab: an HTTPRoute's two backends went from 100 : 0 to **60 : 40**, and a change that could not be verified was rolled back to 60 : 40; journal intact. Only the Gateway API CRDs were installed, so this shows the writes, not traffic following them. `lab/httproute.sh` repeats it.",
+ "journalNats": "Run in the lab on three NATS servers: one cycle recorded, one server deleted, a second cycle recorded, and the chain read back whole: **2 entries, chain intact**. `lab/journal.sh` repeats it.",
+ "solver": "In one of the project's own placement tests the greedy rule paid $3.00 an hour for 250 tokens/s where one A100 plus one L40S costs **$2.50**; the exact placement finds it. Sixty generated fleets are checked against brute force. The two-cluster lab run passed with it.",
+ "learned": "On a synthetic week the 40-minute pattern was found without being told and a flat model was given no season. It did not use fewer GPUs than the fixed setting on that data (2,733 GPU-steps against 2,723); what it removes is the setting.",
+ "billing": "Tested against a local stand-in for both cost APIs, not the real ones: no admin key was available. The key is read from the environment only, sent only over HTTPS, and never appears in an error.",
+ "features": [
+  {
+   "name": "Exact placement",
+   "sub": "integer program",
+   "line": "Placement is solved exactly: integer replicas per model, cluster and GPU type at the lowest hourly cost, under demand, free GPUs and cluster-loss cover. Greedy remains the fallback.",
+   "cmd": "tokengrid --curves curves/ place --url east=$EAST --url west=$WEST --prices prices.json",
+   "fact": "In one of the project's own placement tests the greedy rule paid $3.00 an hour for 250 tokens/s where one A100 plus one L40S costs **$2.50**; the exact placement finds it. Sixty generated fleets are checked against brute force. The two-cluster lab run passed with it.",
+   "rows": [
+    [
+     "greedy, $ per hour",
+     3.0,
+     3.0
+    ],
+    [
+     "exact, $ per hour",
+     3.0,
+     2.5
+    ]
+   ],
+   "unit": ""
+  },
+  {
+   "name": "Learned forecast",
+   "sub": "season and margin",
+   "line": "The period a model's demand repeats on is found from its own history, and the safety margin is the size of its own past under-forecasts. Headroom stays as the floor.",
+   "cmd": "tokengrid --curves curves/ --forecast-mins 15 --backtest --advise curves/ prom --url $PROM",
+   "fact": "On a synthetic week the 40-minute pattern was found without being told and a flat model was given no season. It did not use fewer GPUs than the fixed setting on that data (2,733 GPU-steps against 2,723); what it removes is the setting."
+  },
+  {
+   "name": "Gateway API",
+   "sub": "HTTPRoute weights",
+   "line": "Any Gateway API implementation is a gateway: Tokengrid writes backend weights on an HTTPRoute, raised before lowered, and refuses to leave a rule with no traffic.",
+   "cmd": "tokengrid route routes.json --gateway httproute/chat/0 --namespace models --approve",
+   "fact": "Run in the lab: an HTTPRoute's two backends went from 100 : 0 to **60 : 40**, and a change that could not be verified was rolled back to 60 : 40; journal intact. Only the Gateway API CRDs were installed, so this shows the writes, not traffic following them. `lab/httproute.sh` repeats it.",
+   "rows": [
+    [
+     "backend a weight",
+     100,
+     60
+    ],
+    [
+     "backend b weight",
+     0,
+     40
+    ]
+   ],
+   "unit": ""
+  },
+  {
+   "name": "Billed cost",
+   "sub": "provider APIs",
+   "line": "What Anthropic and OpenAI billed over the window, beside what the gateway's token counts predict.",
+   "cmd": "tokengrid providers --billed --hours 24 --routes routes.json --url $PROM",
+   "fact": "Tested against a local stand-in for both cost APIs, not the real ones: no admin key was available. The key is read from the environment only, sent only over HTTPS, and never appears in an error."
+  },
+  {
+   "name": "Replicated journal",
+   "sub": "NATS JetStream",
+   "line": "The journal can live on a replicated stream. Two writers cannot fork the chain, and a loop that cannot record a change stops making changes.",
+   "cmd": "tokengrid --journal nats://nats:4222/tokengrid --journal-replicas 3 run --namespace models --prom $PROM",
+   "fact": "Run in the lab on three NATS servers: one cycle recorded, one server deleted, a second cycle recorded, and the chain read back whole: **2 entries, chain intact**. `lab/journal.sh` repeats it."
+  }
+ ]
 }

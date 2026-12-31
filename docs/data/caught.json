@@ -100,5 +100,17 @@
   "The first burst after every wake was invisible.",
   "A server that creates its token counter on the first request shows it already above zero, and Prometheus cannot see tokens from before a series' first sample. A woken model's burst went uncounted, so it was not woken for the next one. An earlier soak passed only because its history came from a long-running pod.",
   "The token query adds a newborn counter's first value, only when the pod was already being scraped. On the recorded data it reads the 155 tokens the old query missed. Soak rerun: slept, woken from a burst a fresh pod had served, 0 of 5 requests failed."
+ ],
+ [
+  "Found by the solver",
+  "Greedy placement overpaid in the project's own test.",
+  "Cheapest-per-token first filled the cheapest GPU type and then topped up with the same type; a mix of two types carried the demand for less.",
+  "Placement is now exact, with greedy as the fallback. The old test keeps greedy's answer and asserts the exact one beside it."
+ ],
+ [
+  "Found in review",
+  "A loop kept acting when it could not record.",
+  "The fleet loop and the fast path printed a journal error and carried on changing the cluster; with the journal on a network that is no longer a rare disk fault.",
+  "The record is printed first, and a failed append puts the loop into dry runs."
  ]
 ]

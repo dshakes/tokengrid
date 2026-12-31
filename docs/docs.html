@@ -228,8 +228,11 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
     <tr><td><code>--curves &lt;dir&gt;</code></td><td>none</td><td>Capacity curves written by <code>curve</code>. A model with no curve is left as it is.</td></tr>
     <tr><td><code>--headroom</code></td><td>0.2</td><td>Spare capacity kept above expected demand.</td></tr>
     <tr><td><code>--forecast-mins</code></td><td>off</td><td>Size on demand expected over the next minutes instead of the window's peak. Set it longer than a model takes to start.</td></tr>
-    <tr><td><code>--season-mins</code></td><td>a day</td><td>The period demand repeats on.</td></tr>
-    <tr><td><code>--journal &lt;file&gt;</code></td><td>none</td><td>Append what was proposed and done.</td></tr>
+    <tr><td><code>--season-mins</code></td><td>learned</td><td>The period demand repeats on. Left out, it is found from each model's history (two full periods are needed).</td></tr>
+    <tr><td><code>--forecast-quantile</code></td><td>0.95</td><td>The share of a model's past under-forecasts its learned margin covers. <code>--headroom</code> stays as the floor; 0 turns the margin off.</td></tr>
+    <tr><td><code>--gpu-vendor</code></td><td>nvidia</td><td><code>nvidia</code> (DCGM exporter) or <code>amd</code> (AMD device-metrics-exporter; built from its documentation, not yet run on hardware).</td></tr>
+    <tr><td><code>--gpu-query &lt;PromQL&gt;</code></td><td>none</td><td>Your own GPU query for any other exporter: one series per GPU with labels <code>gpu</code>, <code>Hostname</code>, <code>modelName</code> and <code>pod</code>.</td></tr>
+    <tr><td><code>--journal &lt;file | nats://host:4222/stream&gt;</code></td><td>none</td><td>Append what was proposed and done, to a file or to a NATS JetStream stream. <code>--journal-replicas</code> (default 1) sets the stream's replicas when it is created.</td></tr>
     <tr><td><code>--exclude-window START:END</code></td><td>none</td><td>Ignore samples in a window, such as a load test. Repeatable.</td></tr>
     <tr><td><code>--agent-max-tokens</code></td><td>150000</td><td>Ceiling on tokens for one agent run.</td></tr>
     <tr><td><code>--json</code></td><td>off</td><td>Print the report as JSON.</td></tr>
@@ -268,7 +271,9 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
     <tr><td>Kubernetes HPA</td><td><code>hpa/&lt;name&gt;/min</code>, <code>hpa/&lt;name&gt;/max</code></td><td>The autoscaler's lower or upper bound</td><td>The HPA keeps scaling inside the bounds</td></tr>
     <tr><td>KEDA</td><td><code>keda/&lt;name&gt;/min</code>, <code>keda/&lt;name&gt;/max</code></td><td><code>minReplicaCount</code> or <code>maxReplicaCount</code> of a ScaledObject</td><td>KEDA keeps scaling inside the bounds</td></tr>
     <tr><td>LiteLLM gateway</td><td><code>gateway/&lt;name&gt;/&lt;route&gt;</code></td><td>A route's weight, for a provider or a cluster</td><td>Restarts the gateway</td></tr>
+    <tr><td>Gateway API</td><td><code>httproute/&lt;name&gt;/&lt;rule&gt;/&lt;backend&gt;</code></td><td>One backend's weight in a rule of an HTTPRoute. Works with any implementation: Envoy Gateway, kgateway, Istio, the llm-d gateway.</td><td>None. A rule is never left with every weight at zero. Needs <code>rbac.httproutes=true</code> in the chart.</td></tr>
   </table></div>
+  <p id="httproute-fact" class="callout"></p>
   <p>Tokengrid does not replace any of these. Where an autoscaler owns a model's replicas, name its bound as the model's target and the plan sets the floor from the forecast while the autoscaler handles bursts above it:</p>
   <div class="codebox"><pre>tokengrid --curves curves/ run --target lab/hot=keda/hot/min --namespace models --prom $PROM --approve</pre></div>
 </section>
@@ -297,6 +302,9 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
   </ul>
   <p id="react-fact" class="callout"></p>
   <p id="soak-fact" class="callout"></p>
+  <h3 id="learned">What the forecast learns</h3>
+  <p>Without <code>--season-mins</code> the period is found per model by autocorrelation over its history, from 20 minutes to a day, and a week. The margin added to the forecast is the size of that model's own past under-forecasts at <code>--forecast-quantile</code> (split conformal prediction), never less than <code>--headroom</code>. A model with no clear period is sized on its recent peak. <code>--backtest</code> prints the learned policy beside the fixed one.</p>
+  <p id="learned-fact" class="callout"></p>
 </section>
 
 <section id="clusters" data-group="Guides">
@@ -315,7 +323,9 @@ KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAS
   <p>The gate holds the order: for one model, a shrink or a weight change is refused until the step before it has been applied. To keep it running, add <code>--every 900</code>, or install the chart as a hub with <code>fleet.clusters</code>: one pod with one mounted kubeconfig per cluster.</p>
   <p>By default a model is gathered where it is cheapest, which leaves nothing running elsewhere. Add <code>--survive-loss</code> to <code>place</code> or <code>operate-fleet</code> and each model keeps enough replicas outside any one cluster to carry its demand if that cluster is lost. It costs GPUs, and a model that cannot be covered is listed under <code>uncovered</code> with the tokens per second it would lose.</p>
   <p id="cover-fact" class="callout"></p>
-  <p>Placement is greedy. The process can reach every cluster you name, so give it a namespaced Role in each: <a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0004-one-agent-run-may-write-to-several-clusters.md">ADR 0004</a>.</p>
+  <p>Placement is exact: an integer program picks replicas per model, cluster and GPU type at the lowest hourly cost, and the output says <code>"method": "exact"</code>. If the solver cannot prove an answer within a second, the greedy rule (cheapest per token first) is used and the output says so.</p>
+  <p id="solver-fact" class="callout"></p>
+  <p>The process can reach every cluster you name, so give it a namespaced Role in each: <a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0004-one-agent-run-may-write-to-several-clusters.md">ADR 0004</a>.</p>
   <p id="fleet-fact" class="callout"></p>
   <p id="fleet-halt-fact" class="callout"></p>
   <p id="hub-fact" class="callout"></p>
@@ -348,7 +358,8 @@ KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAS
 <section id="records" data-group="Guides">
   <h2>Records, tracing and MCP</h2>
   <ul>
-    <li><b>Journal.</b> <code>--journal file</code> appends every proposal and result, including the agent's full transcript. <code>tokengrid journal file</code> prints <code>N entries, chain intact</code> or says where the chain breaks.</li>
+    <li><b>Journal.</b> <code>--journal file</code> appends every proposal and result, including the agent's full transcript. <code>tokengrid journal file</code> prints <code>N entries, chain intact</code> or says where the chain breaks. With <code>--journal nats://host:4222/stream</code> the same chain lives on a replicated JetStream stream that refuses deletes: two writers cannot fork it, and a loop that cannot record a change stops making changes (<a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0008-the-journal-may-be-replicated.md">ADR 0008</a>). Credentials come from <code>NATS_CREDS</code> or <code>NATS_TOKEN</code>.</li>
+    <li><b>Billed cost.</b> <code>tokengrid providers --billed --hours 24 --routes routes.json</code> adds what Anthropic and OpenAI billed beside the estimate from the gateway's counters. It reads <code>ANTHROPIC_ADMIN_KEY</code> and <code>OPENAI_ADMIN_KEY</code> from the environment, is off unless asked for, and the agent never uses it (<a href="https://github.com/dshakes/tokengrid/blob/main/docs/adr/0007-billing-readers-hold-an-admin-key.md">ADR 0007</a>). Not yet checked against the real APIs.</li>
     <li><b>Tracing.</b> Set <code>OTEL_EXPORTER_OTLP_ENDPOINT</code>. One run is one trace; each agent turn is a <code>gen_ai</code> span with its token counts.</li>
     <li><b>MCP.</b> <code>tokengrid mcp --url $PROM</code> serves <code>fleet_report</code> and <code>replica_advice</code> on standard input and output, read-only, to any agent that speaks the Model Context Protocol.</li>
   </ul>
@@ -370,6 +381,10 @@ KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAS
     <tr><td><code>lab/measure-job.json</code></td><td>The measurement Job the in-cluster agent runs: a stepped load test, then <code>tokengrid curve</code>.</td><td>No</td></tr>
     <tr><td><code>lab/react.sh</code></td><td>The fast path: a sleeping provider stays asleep while the gateway is quiet and is woken when requests arrive; a flooded model gets a second replica without waiting for the cycle.</td><td>No</td></tr>
     <tr><td><code>lab/aws/</code></td><td>The real-GPU run: an EKS cluster with an A10G and a T4, real vLLM, the real DCGM exporter, an in-cluster load test, and the two measured curves. About $1.80 an hour.</td><td>No (costs money)</td></tr>
+    <tr><td><code>lab/httproute.sh</code></td><td>Gateway API: moves an HTTPRoute's backend weights, then forces a change that cannot be verified and requires the rollback.</td><td>No</td></tr>
+    <tr><td><code>lab/journal.sh</code></td><td>The replicated journal on three NATS servers: record, delete a server, record again, read the chain back.</td><td>No</td></tr>
+    <tr><td><code>lab/moved.sh</code></td><td>The learned forecast: sleep and wake a bursty model with no season given, then stop its traffic and require that it stops being woken. Five hours.</td><td>No</td></tr>
+    <tr><td><code>lab/long.sh</code></td><td>The operator agent left alone in the cluster for hours while demand is changed from outside.</td><td>No</td></tr>
     <tr><td><code>lab/rollback.sh</code></td><td>Overloads a model, tells the agent to shrink it anyway, and requires the rollback, no further change, and a dry run on the next cycle.</td><td>No (calls the Claude API)</td></tr>
   </table></div>
 </section>
@@ -414,7 +429,7 @@ document.getElementById("filter").oninput = (e) => {
   secs.forEach((s, i) => { const hit = !q || s.textContent.toLowerCase().includes(q); s.classList.toggle("hide", !hit); links[i].classList.toggle("hide", !hit); });
 };
 const F = (window.TG || {}).facts || {};
-[["soak-fact", F.soakDoc], ["xc-fact", F.xcDoc], ["fleet-fact", F.fleetDoc], ["react-fact", F.reactDoc], ["investigate-fact", F.investigate], ["aws-fact", F.awsDoc], ["fleet-halt-fact", F.fleetHalt], ["hub-fact", F.hub], ["measure-job-fact", F.measureJob], ["cover-fact", F.cover]].forEach(([id, text]) => { const el = document.getElementById(id); if (text) el.innerHTML = "<b>In the lab.</b> " + text.replace(/`([^`]+)`/g, "<code>$1</code>"); else el.remove(); });
+[["httproute-fact", F.httproute], ["solver-fact", F.solver], ["learned-fact", F.learned], ["soak-fact", F.soakDoc], ["xc-fact", F.xcDoc], ["fleet-fact", F.fleetDoc], ["react-fact", F.reactDoc], ["investigate-fact", F.investigate], ["aws-fact", F.awsDoc], ["fleet-halt-fact", F.fleetHalt], ["hub-fact", F.hub], ["measure-job-fact", F.measureJob], ["cover-fact", F.cover]].forEach(([id, text]) => { const el = document.getElementById(id); if (text) el.innerHTML = (id === "aws-fact" ? "<b>On AWS.</b> " : id === "solver-fact" || id === "learned-fact" ? "<b>In tests.</b> " : "<b>In the lab.</b> ") + text.replace(/`([^`]+)`/g, "<code>$1</code>"); else el.remove(); });
 window.addCopy(document);
 </script>
 </body>

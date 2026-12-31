@@ -113,11 +113,9 @@ one binary with none of them.
 
 | Planned | Today | Replace when |
 |---|---|---|
-| NATS JetStream event log | Hash-chained journal file per site | Two controllers must agree on order |
 | Hub server, gRPC streams | `place` writes one plan file per cluster; each site's `run` applies its own | Sites need plans pushed faster than a file sync |
 | Postgres | Capacity curves and plans as JSON files | Curves are shared between teams |
-| HiGHS solver | Greedy, cheapest per token first | Placement has constraints greedy gets wrong (anti-affinity, cluster-loss cover) |
-| Learned forecast | Seasonal-naive: the most seen at the same point of earlier periods | Backtests show misses a model would catch |
+| A trained forecasting model | Season by autocorrelation, margin from the model's own past errors | Backtests show misses that method cannot catch |
 | Wake on request | Wake on forecast only | A request-path signal exists (llm-d flow control queue depth) |
 
 ## Stages and gates
