@@ -1,4 +1,4 @@
-# brew tap dshakes/tokengrid https://github.com/dshakes/tokengrid && brew install tokengrid
+# brew tap dshakes/tokengrid https://github.com/dshakes/tokengrid && brew trust --formula dshakes/tokengrid/tokengrid && brew install tokengrid
 class Tokengrid < Formula
   desc "Finds idle GPU-hours in an LLM inference fleet and gets them back"
   homepage "https://dshakes.github.io/tokengrid/"
@@ -11,7 +11,7 @@ class Tokengrid < Formula
   depends_on "rust" => :build
 
   def install
-    system "cargo", "install", "--locked", *std_cargo_args(path: "crates/tokengrid")
+    system "cargo", "install", *std_cargo_args(path: "crates/tokengrid")
   end
 
   test do

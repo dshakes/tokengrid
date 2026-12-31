@@ -122,7 +122,7 @@ Found 7 model server(s) in namespace lab.
 | | |
 |---|---|
 | From source | `cargo install --git https://github.com/dshakes/tokengrid tokengrid` |
-| Homebrew | `brew tap dshakes/tokengrid https://github.com/dshakes/tokengrid && brew install tokengrid` |
+| Homebrew | `brew tap dshakes/tokengrid https://github.com/dshakes/tokengrid && brew trust --formula dshakes/tokengrid/tokengrid && brew install tokengrid` |
 | Binary download | [GitHub releases](https://github.com/dshakes/tokengrid/releases): a tarball per platform, `sha256sums.txt`, a cosign bundle for each |
 | Container | `docker run --rm ghcr.io/dshakes/tokengrid:v0.0.4 --version` |
 | Kubernetes | `helm install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.4` |
