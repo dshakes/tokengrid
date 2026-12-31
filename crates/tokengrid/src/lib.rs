@@ -11,6 +11,7 @@
 pub mod advise;
 pub mod agent;
 pub mod apply;
+pub mod billing;
 pub mod buy;
 pub mod curve;
 pub mod forecast;
