@@ -16,6 +16,9 @@ OUT=.cache/moved; mkdir -p "$OUT" .cache/no-curves; rm -f "$OUT/journal.jsonl"; 
 kubectl apply -f xc/burst.yaml >/dev/null
 kubectl -n lab scale deploy burst --replicas=1 >/dev/null
 kubectl -n lab scale deploy burst-load --replicas=1 >/dev/null
+# Five hours on a model that never started prove nothing: the west cluster has four GPUs.
+kubectl -n lab rollout status deploy/burst --timeout=180s >/dev/null ||
+  { echo "lab/burst did not start; free a GPU in the west cluster (kubectl -n lab scale deploy xc --replicas=3)" >&2; exit 1; }
 echo "learning window: ${HIST:=6000}s"; sleep "$HIST"
 
 kubectl -n lab port-forward deploy/prometheus 19093:9090 >/dev/null 2>&1 &
