@@ -79,7 +79,9 @@ struct Need<'a> {
 /// Bounds on the branch and bound, so a hard instance falls back to greedy
 /// instead of stalling the caller. The node limit is the deterministic one.
 const NODE_LIMIT: u64 = 20_000;
-const TIME_LIMIT: Duration = Duration::from_secs(1);
+// Wall-clock, so it depends on the machine: generous, and out of the way in tests, where a
+// loaded CI runner once took longer than a second on a tiny fleet.
+const TIME_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 120 } else { 5 });
 
 /// Replicas per slot at the least hourly cost: at most `free` GPUs per cluster
 /// and type, each demand (plus headroom) met, and with `cover` each demand also
