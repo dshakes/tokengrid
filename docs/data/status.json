@@ -44,8 +44,8 @@
  [
   "Deploy",
   "Non-root image pinned by digest, Helm chart, least-privilege RBAC, runs as a controller in the cluster",
-  "lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI; v0.0.3 published as a GitHub release with binaries for Linux and macOS on x86_64 and arm64, checksums and a cosign bundle for each; image and chart published to ghcr.io with an SBOM and build provenance, both signed, cosign verify passes for each; the install script was run on macOS and in a clean Debian container and refuses a tampered download; the chart ran in the lab with an arm64 image built from the same source",
-  "The published v0.0.3 image is x86_64 only, so the chart from the registry could not start on the arm64 lab; the two-architecture image is fixed in the source, built and run locally, and ships with the next release. Homebrew install not run"
+  "lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI; v0.0.4 published as a GitHub release with binaries for Linux and macOS on x86_64 and arm64, checksums and a cosign bundle for each; image and chart published to ghcr.io with an SBOM and build provenance, both signed, cosign verify passes for each; the install script was run on macOS and in a clean Debian container and refuses a tampered download; the image runs on x86_64 and arm64, and the chart installed from the registry ran in the arm64 lab",
+  "Homebrew install not run. The Intel macOS binary is built but has not been executed"
  ],
  [
   "Records",

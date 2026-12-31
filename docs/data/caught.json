@@ -123,7 +123,7 @@
   "Found in the cluster",
   "The published image ran on x86_64 only.",
   "The chart installed from the registry, and its pod could not pull the image on an arm64 node. CI built and ran the image on x86_64 and never met another architecture.",
-  "The image is cross-compiled for x86_64 and arm64 in one build; both were built and run, and the arm64 one ran the chart in the lab."
+  "The image is cross-compiled for x86_64 and arm64 in one build; released as 0.0.4, where the chart installed from the registry ran on the arm64 lab."
  ],
  [
   "Found by review",

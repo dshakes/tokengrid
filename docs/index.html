@@ -156,7 +156,7 @@ section + section { border-top: 0; }
 <main>
 <section class="hero"><div class="wrap">
   <div class="say">
-    <a class="pill" href="https://github.com/dshakes/tokengrid/releases"><b>v0.0.3</b>Open source · Apache-2.0 · one Rust binary</a>
+    <a class="pill" href="https://github.com/dshakes/tokengrid/releases"><b>v0.0.4</b>Open source · Apache-2.0 · one Rust binary</a>
     <h1>Stop paying for<br><em>idle GPUs.</em></h1>
     <p class="lede">Tokengrid finds the GPU-hours your inference fleet reserves and never uses, then gets them back. It sleeps idle models, trims spare replicas and hands the freed GPUs to batch. <b>Every change is checked against your latency target and undone if it misses.</b> Open source. Never in the request path.</p>
     <div class="cta"><a class="btn cta" href="#start">See your idle GPUs in two minutes</a><a class="btn ghost" href="https://github.com/dshakes/tokengrid">Star on GitHub</a></div>
@@ -558,8 +558,8 @@ $("stk") && TGD.stack($("stk"), $("stk-seg"));
       ["Give the agent a goal", "Leave off --approve to watch it plan without changing anything.", "kubectl -n lab port-forward svc/prometheus 9090:9090 &\ncargo run --release -- operate \"Free as many GPUs for batch work as is safe.\" --namespace lab --prom http://127.0.0.1:9090 --approve"],
     ]],
     ["Keep it running", [
-      ["Install with Helm, proposing only", "A non-root image with nothing in it but the binary, signed. It gets the least access it can work with: it cannot delete, create pods or read secrets.", "helm -n <your models> install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.3 \\\n  --set prometheus=http://prometheus:9090"],
-      ["Turn it on when the plans look right", "Set approve to act on its own plans, or give it a goal to run the operator agent on a loop.", "helm -n <your models> upgrade tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.3 --reuse-values --set approve=true\n# or: --set goal=\"Keep batch supplied with every GPU serving does not need.\""],
+      ["Install with Helm, proposing only", "A non-root image with nothing in it but the binary, signed. It gets the least access it can work with: it cannot delete, create pods or read secrets.", "helm -n <your models> install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.4 \\\n  --set prometheus=http://prometheus:9090"],
+      ["Turn it on when the plans look right", "Set approve to act on its own plans, or give it a goal to run the operator agent on a loop.", "helm -n <your models> upgrade tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.4 --reuse-values --set approve=true\n# or: --set goal=\"Keep batch supplied with every GPU serving does not need.\""],
     ]],
   ];
   const tabs = $("paths");

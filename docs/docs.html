@@ -88,14 +88,14 @@ KUBECONFIG=lab/.kubeconfig cargo run --release -- start</pre></div>
     <div class="step"><div>
       <h3>Install it in your cluster, proposing only</h3>
       <p>The chart gives it the least access it can work with: it cannot delete, create pods or read Secrets. As installed it writes plans and changes nothing.</p>
-      <div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.3 \
+      <div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.4 \
   --set prometheus=http://prometheus:9090</pre></div>
       <p>More: <a href="#deploy">Run it in the cluster</a>.</p>
     </div></div>
     <div class="step"><div>
       <h3>Let it act</h3>
       <p>When the plans look right, approve. Every change is then verified against your latency target and rolled back on a miss; the journal records each one.</p>
-      <div class="codebox"><pre>helm -n &lt;your models&gt; upgrade tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.3 \
+      <div class="codebox"><pre>helm -n &lt;your models&gt; upgrade tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.4 \
   --reuse-values --set approve=true</pre></div>
       <p>More: <a href="#concepts">Concepts</a>, <a href="#records">Records</a>.</p>
     </div></div>
@@ -119,12 +119,12 @@ tokengrid --curves curves/ operate "Free as many GPUs for batch work as is safe.
     <tr><td>Homebrew</td><td><div class="codebox"><pre>brew tap dshakes/tokengrid https://github.com/dshakes/tokengrid
 brew install tokengrid</pre></div></td></tr>
     <tr><td>Binary download</td><td><a href="https://github.com/dshakes/tokengrid/releases/latest">GitHub releases</a>: a <code>.tar.gz</code> per platform, <code>sha256sums.txt</code> and a cosign bundle for each file</td></tr>
-    <tr><td>Container</td><td><div class="codebox"><pre>docker run --rm ghcr.io/dshakes/tokengrid:v0.0.3 --version</pre></div></td></tr>
-    <tr><td>Kubernetes (Helm)</td><td><div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.3 \
+    <tr><td>Container</td><td><div class="codebox"><pre>docker run --rm ghcr.io/dshakes/tokengrid:v0.0.4 --version</pre></div></td></tr>
+    <tr><td>Kubernetes (Helm)</td><td><div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.4 \
   --set prometheus=http://prometheus:9090</pre></div></td></tr>
     <tr><td>From source</td><td><div class="codebox"><pre>cargo install --git https://github.com/dshakes/tokengrid tokengrid</pre></div></td></tr>
   </table></div>
-  <div class="callout warn">The v0.0.3 container image is x86_64 only; an arm64 image ships with the next release. Homebrew builds from source and has not been run end to end.</div>
+  <div class="callout warn">Homebrew builds from source and has not been run end to end.</div>
   <p>Then <code>tokengrid start</code>. It talks to Prometheus over HTTP and to Kubernetes through your current kubeconfig context, or in-cluster credentials.</p>
   <h3 id="agents">Use it from your coding agent</h3>
   <p>Tokengrid is an MCP server. One line gives Claude Code, Cursor or Codex your fleet as read-only tools: <code>fleet_report</code>, <code>replica_advice</code>, <code>latency</code> and, with <code>--journal</code>, <code>recent_changes</code>. With no <code>--url</code> it finds the Prometheus in your cluster itself.</p>
@@ -358,7 +358,7 @@ KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAS
 <section id="deploy" data-group="Guides">
   <h2>Run it in the cluster</h2>
   <p>The image is distroless and runs as a non-root user with a read-only root filesystem. As installed it only proposes.</p>
-  <div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.3 \
+  <div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.4 \
   --set prometheus=http://prometheus:9090</pre></div>
   <p>Without Helm: <code>kubectl -n &lt;your models&gt; apply -f deploy/tokengrid.yaml</code>, which is the chart rendered with its defaults.</p>
   <div class="tablewrap"><table>

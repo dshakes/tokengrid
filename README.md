@@ -117,10 +117,10 @@ Found 7 model server(s) in namespace lab.
 | From source | `cargo install --git https://github.com/dshakes/tokengrid tokengrid` |
 | Homebrew | `brew tap dshakes/tokengrid https://github.com/dshakes/tokengrid && brew install tokengrid` |
 | Binary download | [GitHub releases](https://github.com/dshakes/tokengrid/releases): a tarball per platform, `sha256sums.txt`, a cosign bundle for each |
-| Container | `docker run --rm ghcr.io/dshakes/tokengrid:v0.0.3 --version` |
-| Kubernetes | `helm install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.3` |
+| Container | `docker run --rm ghcr.io/dshakes/tokengrid:v0.0.4 --version` |
+| Kubernetes | `helm install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.4` |
 
-<sub>The v0.0.3 container image is x86_64 only; an arm64 image ships with the next release. Homebrew builds from source and has not been run end to end.</sub>
+<sub>Homebrew builds from source and has not been run end to end.</sub>
 
 **Use it from your coding agent.** Tokengrid is an MCP server: one line gives Claude Code, Cursor or Codex your fleet as read-only tools (`fleet_report`, `replica_advice`, `latency`, `recent_changes`). It finds your Prometheus itself.
 
@@ -156,7 +156,7 @@ tokengrid --curves curves/ operate "Free as many GPUs for batch work as is safe.
 **Or keep it running in the cluster, proposing only.** The chart gives it the least access it can work with: it cannot delete, create pods or read Secrets.
 
 ```sh
-helm -n <your models> install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.3 \
+helm -n <your models> install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.4 \
   --set prometheus=http://prometheus:9090
 ```
 
@@ -207,7 +207,7 @@ Pre-alpha. "Lab" means it ran end to end on local clusters with **simulated GPUs
 | Providers | Cheapest-first split, applied to a LiteLLM gateway or to any Gateway API HTTPRoute; requests, failures and tokens per provider from the gateway's metrics; what Anthropic and OpenAI billed, beside the estimate | lab, CI; HTTPRoute weights applied and rolled back in the lab, with no gateway behind the route; billing against a local stand-in only | Billing checked against the real provider APIs; traffic shown following HTTPRoute weights |
 | Global | Exact placement across clusters and GPU types (an integer program, greedy as the fallback), with optional cover for losing a cluster; what to reserve | lab with two clusters: measured, placed, applied, traffic moved; the published v0.0.1 chart and image run as an in-cluster hub that applied a cover plan across both | Solve time on a large fleet |
 | Agent | Operates toward a goal in one cluster or across several, one gated and verified change at a time; investigates a rollback without being able to change anything; reads its earlier runs; can run your load test; answers questions | lab, live runs: a rollback, an 8-hour continuous run in the cluster (32 cycles, 5 verified changes following demand that was tripled and restored four times, no restarts), its own load test, a run from inside the cluster, one run that moved a model across two clusters, and an investigation of a real rollback; the gate in unit tests; one run on real GPUs on AWS; a forced fleet halt across two clusters; its load test run as a Job in the cluster | Continuous mode run for days; the 8-hour run used about a million model tokens, one cycle every 15 minutes |
-| Deploy | Non-root image pinned by digest, Helm chart, least-privilege RBAC, runs as a controller in the cluster | lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI; v0.0.3 published as a GitHub release with binaries for Linux and macOS on x86_64 and arm64, checksums and a cosign bundle for each; image and chart published to ghcr.io with an SBOM and build provenance, both signed, cosign verify passes for each; the install script was run on macOS and in a clean Debian container and refuses a tampered download; the chart ran in the lab with an arm64 image built from the same source | The published v0.0.3 image is x86_64 only, so the chart from the registry could not start on the arm64 lab; the two-architecture image is fixed in the source, built and run locally, and ships with the next release. Homebrew install not run |
+| Deploy | Non-root image pinned by digest, Helm chart, least-privilege RBAC, runs as a controller in the cluster | lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI; v0.0.4 published as a GitHub release with binaries for Linux and macOS on x86_64 and arm64, checksums and a cosign bundle for each; image and chart published to ghcr.io with an SBOM and build provenance, both signed, cosign verify passes for each; the install script was run on macOS and in a clean Debian container and refuses a tampered download; the image runs on x86_64 and arm64, and the chart installed from the registry ran in the arm64 lab | Homebrew install not run. The Intel macOS binary is built but has not been executed |
 | Records | Hash-chained journal, on disk or replicated on NATS JetStream; OpenTelemetry traces; MCP server | lab; the replicated journal on three NATS servers with one deleted mid-run | The replicated journal with NATS credentials and TLS |
 <!-- status:end -->
 
