@@ -6,8 +6,8 @@ use tokengrid::apply::Adapter as _;
 use tokengrid::apply::{Step, Verifier};
 use tokengrid::forecast::Forecast;
 use tokengrid::{
-    Bucket, Report, Sample, advise, agent, analyse, apply, buy, curve, demo, drop_windows, gateway,
-    journal, k8s, mcp, place, prom, replay, trace,
+    Bucket, Report, Sample, advise, agent, analyse, apply, billing, buy, curve, demo, drop_windows,
+    gateway, journal, k8s, mcp, place, prom, replay, trace,
 };
 
 /// Read-only audit of where reserved GPU-hours go and what they produce.
@@ -77,6 +77,17 @@ struct Cli {
     /// The period demand repeats on, in minutes: 1440 for a day, 10080 for a week.
     #[arg(long, global = true, default_value_t = 1440)]
     season_mins: i64,
+    /// Read GPUs with this `PromQL` instead of the NVIDIA DCGM query. One series per
+    /// GPU, value 0-100, with labels `gpu` (index on the node), `Hostname` or
+    /// `hostname`, `modelName` (GPU type, as in prices files), and `exported_pod` or
+    /// `pod` naming the model server's pod that holds it (no such pod: unallocated).
+    /// The report is built from which series exist and their labels, not the value.
+    #[arg(long, global = true, value_name = "PROMQL")]
+    gpu_query: Option<String>,
+    /// A built-in GPU query: `nvidia` (DCGM exporter, the default) or `amd`
+    /// (AMD's device-metrics-exporter).
+    #[arg(long, global = true, value_name = "VENDOR")]
+    gpu_vendor: Option<prom::GpuVendor>,
 }
 
 /// What every command that changes the cluster needs.
@@ -123,7 +134,7 @@ fn window(s: &str) -> Result<(i64, i64), String> {
 
 #[derive(Subcommand)]
 enum Source {
-    /// Query a Prometheus that scrapes the NVIDIA DCGM exporter and vLLM. Set `PROM_TOKEN` for bearer auth.
+    /// Query a Prometheus that scrapes a GPU exporter (see `--gpu-vendor`) and vLLM. Set `PROM_TOKEN` for bearer auth.
     Prom {
         /// Repeat for several clusters. `name=URL` labels a cluster; GPUs and pods
         /// are then reported as `name/...`.
@@ -405,8 +416,20 @@ enum Source {
     Providers {
         #[arg(long)]
         url: String,
-        #[arg(long, default_value_t = 60)]
+        #[arg(long, default_value_t = 60, conflicts_with = "billed")]
         minutes: u64,
+        /// Add what each provider billed. Reads `ANTHROPIC_ADMIN_KEY` and
+        /// `OPENAI_ADMIN_KEY` from the environment; calls those providers' cost APIs.
+        #[arg(long)]
+        billed: bool,
+        /// With `--billed`: the window, rounded up to whole UTC days that have ended
+        /// (default 24).
+        #[arg(long, requires = "billed", value_parser = clap::value_parser!(u32).range(1..=8760))]
+        hours: Option<u32>,
+        /// With `--billed`: a routes file as for `route`, to estimate spend from its
+        /// prices and show the difference.
+        #[arg(long, requires = "billed")]
+        routes: Option<PathBuf>,
     },
     /// Write the scrape configuration a new install is missing, for you to review and
     /// apply: one `PodMonitor` per model server found in the namespace. Applies nothing.
@@ -1601,13 +1624,12 @@ async fn checks(url: &str, ttft: &str, namespace: Option<&str>) -> Vec<Check> {
         count("vector(1)".into()).await.map(|v| v > 0.0),
         "check --url, and set PROM_TOKEN if it needs a bearer token",
     );
+    let gpu_query = prom::gpu_query();
     line(
         true,
-        "GPU metrics (NVIDIA DCGM exporter)",
-        count("count(DCGM_FI_DEV_GPU_UTIL or DCGM_FI_DEV_GPU_UTIL_RATIO)".into())
-            .await
-            .map(|v| v > 0.0),
-        "have Prometheus scrape the DCGM exporter (deploy/monitoring/README.md)",
+        &format!("GPU metrics: series from `{gpu_query}`"),
+        count(format!("count({gpu_query})")).await.map(|v| v > 0.0),
+        "no series: have Prometheus scrape your GPU exporter (deploy/monitoring/README.md), or pick --gpu-vendor or --gpu-query",
     );
     line(
         true,
@@ -1752,6 +1774,10 @@ impl Source {
 
 fn main() -> Result<std::process::ExitCode> {
     let cli = Cli::parse();
+    prom::set_gpu_query(prom::choose_gpu_query(
+        cli.gpu_query.as_deref(),
+        cli.gpu_vendor,
+    )?);
     // Before the runtime: the trace exporter owns a blocking HTTP client.
     let exporter = trace::init()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -2228,11 +2254,27 @@ async fn run(cli: &Cli) -> Result<u8> {
             );
             return Ok(0);
         }
-        Source::Providers { url, minutes } => {
-            println!(
-                "{}",
+        Source::Providers {
+            url,
+            minutes,
+            billed,
+            hours,
+            routes,
+        } => {
+            let out = if *billed {
+                // Keys first: without one, nothing is requested.
+                let readers = billing::readers(|name| std::env::var(name).ok())?;
+                let prices: Vec<gateway::Route> = routes
+                    .as_deref()
+                    .map(|p| read_json(p, "a routes file"))
+                    .transpose()?
+                    .unwrap_or_default();
+                let report = billing::report(url, &readers, &prices, hours.unwrap_or(24)).await?;
+                serde_json::to_string_pretty(&report)?
+            } else {
                 serde_json::to_string_pretty(&prom::providers(url, *minutes).await?)?
-            );
+            };
+            println!("{out}");
             return Ok(0);
         }
         Source::Doctor {

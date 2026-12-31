@@ -7,6 +7,7 @@
 //! names are from the vLLM documentation (design/metrics).
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -17,6 +18,50 @@ use crate::{STEP_SECS, Sample};
 // dcgm-exporter 4.10 renamed the series and made it a ratio; older ones report percent.
 pub const Q_GPU: &str = "avg_over_time(DCGM_FI_DEV_GPU_UTIL[5m]) \
      or avg_over_time(DCGM_FI_DEV_GPU_UTIL_RATIO[5m]) * 100";
+/// AMD's device-metrics-exporter, with its `gpu_id` and `card_model` renamed to
+/// the labels the join reads; `hostname` and `pod` already match. Metric:
+/// <https://github.com/ROCm/device-metrics-exporter/blob/main/docs/configuration/metricslist.md>,
+/// labels (always set, lower-cased):
+/// <https://github.com/ROCm/device-metrics-exporter/blob/main/docs/configuration/configmap.md>.
+/// Not run against AMD hardware. A `MetricsFieldPrefix` needs `--gpu-query`.
+pub const Q_GPU_AMD: &str = "label_replace(label_replace(avg_over_time(gpu_gfx_activity[5m]), \
+     \"gpu\", \"$1\", \"gpu_id\", \"(.*)\"), \"modelName\", \"$1\", \"card_model\", \"(.*)\")";
+
+/// GPU makers with a built-in query.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum GpuVendor {
+    Nvidia,
+    Amd,
+}
+
+/// Write-once process configuration, so that every reader of the fleet (CLI,
+/// agent, MCP server) uses the same query.
+static GPU_QUERY: OnceLock<String> = OnceLock::new();
+
+/// The GPU query the two flags select; NVIDIA when neither is given.
+///
+/// # Errors
+/// When both are given, or the query is blank.
+pub fn choose_gpu_query(query: Option<&str>, vendor: Option<GpuVendor>) -> Result<String> {
+    Ok(match (query, vendor) {
+        (Some(_), Some(_)) => bail!("give --gpu-query or --gpu-vendor, not both"),
+        (Some(q), None) if q.trim().is_empty() => bail!("--gpu-query is empty"),
+        (Some(q), None) => q.to_owned(),
+        (None, Some(GpuVendor::Amd)) => Q_GPU_AMD.to_owned(),
+        (None, Some(GpuVendor::Nvidia) | None) => Q_GPU.to_owned(),
+    })
+}
+
+/// Set the GPU query for this process. Only the first call counts.
+pub fn set_gpu_query(query: String) {
+    let _ = GPU_QUERY.set(query);
+}
+
+/// The GPU query in use.
+#[must_use]
+pub fn gpu_query() -> &'static str {
+    GPU_QUERY.get().map_or(Q_GPU, String::as_str)
+}
 /// A model server that has never served a request exposes no token counter, so
 /// fall back to a gauge it always exposes. Without this its GPU reads as unallocated.
 ///
@@ -193,6 +238,10 @@ pub fn parse(body: &str) -> Result<Vec<Series>> {
 /// # Errors
 /// On a bad URL, a network or HTTP failure, or a Prometheus error.
 pub async fn fetch(base: &str, hours: f64, le: &str) -> Result<Queried> {
+    fetch_with(base, hours, le, gpu_query()).await
+}
+
+async fn fetch_with(base: &str, hours: f64, le: &str, gpu_query: &str) -> Result<Queried> {
     let url = reqwest::Url::parse(base)
         .context("--url is not a valid URL")?
         .join("api/v1/query_range")?;
@@ -227,7 +276,7 @@ pub async fn fetch(base: &str, hours: f64, le: &str) -> Result<Queried> {
         parse(&body)
     };
     let (gpu, tokens, ttft_ok, ttft_all) = tokio::try_join!(
-        run(Q_GPU.to_owned()),
+        run(gpu_query.to_owned()),
         run(Q_TOKENS.to_owned()),
         run(q_ttft_ok(le)),
         run(Q_TTFT_ALL.to_owned()),
@@ -412,6 +461,45 @@ mod tests {
     }
 
     #[test]
+    fn the_flags_select_the_gpu_query() {
+        let pick = |q, v| choose_gpu_query(q, v);
+        assert_eq!(pick(None, None).unwrap(), Q_GPU);
+        assert_eq!(pick(None, Some(GpuVendor::Nvidia)).unwrap(), Q_GPU);
+        assert_eq!(pick(None, Some(GpuVendor::Amd)).unwrap(), Q_GPU_AMD);
+        assert_eq!(pick(Some("up"), None).unwrap(), "up");
+        assert!(pick(Some(" "), None).is_err());
+        assert!(pick(Some("up"), Some(GpuVendor::Amd)).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_custom_gpu_query_is_what_prometheus_is_asked() {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let seen = std::thread::spawn(move || {
+            let body = r#"{"status":"success","data":{"result":[]}}"#;
+            (0..4)
+                .map(|_| {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut buf = [0; 4096];
+                    let n = stream.read(&mut buf).unwrap();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .unwrap();
+                    String::from_utf8_lossy(&buf[..n]).into_owned()
+                })
+                .collect::<Vec<_>>()
+        });
+        fetch_with(&base, 1.0, "1.0", "my_gpu_busy").await.unwrap();
+        let seen = seen.join().unwrap();
+        assert!(seen.iter().any(|r| r.contains("query=my_gpu_busy&")));
+        assert!(!seen.iter().any(|r| r.contains("DCGM")));
+    }
+
+    #[test]
     fn prometheus_errors_surface() {
         let e = parse(r#"{"status":"error","error":"bad query"}"#).unwrap_err();
         assert!(e.to_string().contains("bad query"));
@@ -440,8 +528,21 @@ pub struct ProviderUse {
 /// # Errors
 /// As [`instant`].
 pub async fn providers(base: &str, minutes: u64) -> Result<Vec<ProviderUse>> {
+    providers_ago(base, minutes, 0).await
+}
+
+/// As [`providers`], for the window that ended `ago_secs` seconds ago.
+///
+/// # Errors
+/// As [`instant`].
+pub async fn providers_ago(base: &str, minutes: u64, ago_secs: u64) -> Result<Vec<ProviderUse>> {
     let by = "sum by (api_provider, requested_model, model_id)";
-    let q = |metric: &str| format!("{by} (increase({metric}[{minutes}m]))");
+    let offset = if ago_secs == 0 {
+        String::new()
+    } else {
+        format!(" offset {ago_secs}s")
+    };
+    let q = |metric: &str| format!("{by} (increase({metric}[{minutes}m]{offset}))");
     Ok(provider_rows([
         instant_series(base, &q("litellm_deployment_success_responses_total")).await?,
         instant_series(base, &q("litellm_deployment_failure_responses_total")).await?,
