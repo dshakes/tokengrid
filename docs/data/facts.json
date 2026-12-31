@@ -88,8 +88,8 @@
    ]
   ]
  },
- "soak": "55-minute soak, one burst every 40 minutes: asleep **32** of 55 minutes, woken ahead of the burst, **0** of 5 requests failed.",
- "soakDoc": "A model used for one minute in every 40 was left to the controller for 55 minutes. It slept at 18:06, was woken at 18:25 ahead of its next burst, and slept again at 18:45: asleep 32 of 55 minutes, 0 of 5 requests failed. An earlier run also slept and woke it once in its first three minutes; that was a bug and is fixed. A 20-minute period is never slept, because the forecast's slack covers the whole period. `lab/soak.sh` repeats it.",
+ "soak": "55-minute soak, one burst every 40 minutes: asleep **30** of 55 minutes, woken ahead of the burst, **0** of 5 requests failed.",
+ "soakDoc": "A model used for one minute in every 40 was left to the controller for 55 minutes. It slept at 23:25, was woken at 23:45 ahead of its next burst, and slept again at 00:05: asleep 30 of 55 minutes, 0 of 5 requests failed. The wake came from a burst that a freshly started pod had served, which an earlier version could not see: two runs before this one failed on that, and the token query was fixed. A 20-minute period is never slept, because the forecast's slack covers the whole period. `lab/soak.sh` repeats it.",
  "measure": "The agent can run this itself: told that `tail-a` had no curve, it ran the load test, got **214** tokens/s on L40S, saved the curve and changed nothing else (6 turns, 27,075 tokens).",
  "fleetDoc": "One run against the two lab clusters: the agent set the gateway weights from 50 : 50 to 100 : 0, then took the east copy from 2 replicas to 1 and the west copy from 1 to 0. Four changes in two clusters, each verified, in 9 turns and 51,194 tokens.",
  "investigate": "Run on a real rollback in the lab (a scale-up with no free GPU), the investigator read the journal and the pods, named the missing A100 as the likely cause, said what it could not confirm, and proposed one next step. 4 turns, 20,867 tokens, no change attempted.",
