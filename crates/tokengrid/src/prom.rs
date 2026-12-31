@@ -80,6 +80,15 @@ pub fn set_model_server(server: ModelServer) {
     let _ = MODEL_SERVER.set(server);
 }
 
+/// The model server's name, for messages.
+#[must_use]
+pub fn model_server_name() -> &'static str {
+    match MODEL_SERVER.get() {
+        Some(ModelServer::Sglang) => "SGLang",
+        _ => "vLLM",
+    }
+}
+
 /// `query`, with vLLM's metric names replaced by `server`'s.
 #[must_use]
 pub fn named(query: &str, server: ModelServer) -> std::borrow::Cow<'_, str> {

@@ -136,5 +136,11 @@
   "The Homebrew install failed twice.",
   "Homebrew refused the formula until its tap was trusted, then the build stopped because the formula passed --locked to cargo twice. The formula had only been syntax-checked.",
   "The install command includes the trust step and the formula passes the flag once; the install and the formula's test ran on macOS."
+ ],
+ [
+  "Found in the cluster",
+  "The checks said vLLM while reading SGLang.",
+  "With the SGLang preset on, the first-run checks still named vLLM in every line and every fix, on a cluster that had no vLLM in it.",
+  "The checks name the model server that was chosen."
  ]
 ]

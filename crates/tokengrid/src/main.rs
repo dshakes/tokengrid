@@ -1842,13 +1842,16 @@ async fn checks(url: &str, ttft: &str, namespace: Option<&str>) -> Vec<Check> {
         count(format!("count({gpu_query})")).await.map(|v| v > 0.0),
         "no series: have Prometheus scrape your GPU exporter (deploy/monitoring/README.md), or pick --gpu-vendor or --gpu-query",
     );
+    let server = prom::model_server_name();
     line(
         true,
-        "model server metrics (vLLM)",
+        &format!("model server metrics ({server})"),
         count("count(vllm:num_requests_running)".into())
             .await
             .map(|v| v > 0.0),
-        "have Prometheus scrape each vLLM pod's /metrics (deploy/monitoring/vllm-podmonitor.yaml)",
+        &format!(
+            "have Prometheus scrape each {server} pod's /metrics (deploy/monitoring/vllm-podmonitor.yaml)"
+        ),
     );
     // Name the bounds that do exist, so the fix is a value to paste.
     let mut found = Vec::new();
@@ -1863,7 +1866,7 @@ async fn checks(url: &str, ttft: &str, namespace: Option<&str>) -> Vec<Check> {
         }
     }
     let bounds = if found.is_empty() {
-        "pick a --ttft that is one of vLLM's histogram bounds, such as 0.5 or 1.0".to_owned()
+        format!("pick a --ttft that is one of {server}'s histogram bounds, such as 0.5 or 1.0")
     } else {
         format!(
             "use one of the bounds this fleet has: --ttft {}",

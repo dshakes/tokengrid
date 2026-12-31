@@ -144,7 +144,7 @@ args = ["mcp"]</pre></div></td></tr>
     <tr><th>Need</th><th>Why</th><th>Check</th></tr>
     <tr><td>Prometheus</td><td>Every reading comes from it</td><td rowspan="4"><code>tokengrid doctor --url $PROM --namespace &lt;ns&gt;</code> prints one line per need and says what to fix</td></tr>
     <tr><td>GPU metrics: NVIDIA DCGM exporter, or AMD's exporter with <code>--gpu-vendor amd</code></td><td>Which GPU is which type, and which pod holds it</td></tr>
-    <tr><td>vLLM or SGLang metrics on the model servers</td><td>Tokens served and first-token latency. <code>--model-server sglang</code> reads SGLang's names (run against SGLang 1.0.1 on one GPU host)</td></tr>
+    <tr><td>vLLM or SGLang metrics on the model servers</td><td>Tokens served and first-token latency. <code>--model-server sglang</code> reads SGLang's names (run against SGLang 1.0.1 on a two-GPU EKS cluster)</td></tr>
     <tr><td>A first-token histogram bucket at your target</td><td>The latency check counts requests inside that bucket</td></tr>
     <tr><td>Claude API credentials</td><td>Only for <code>operate</code>, <code>ask</code> and <code>--agent</code></td><td><code>ant auth login</code>, or set <code>ANTHROPIC_API_KEY</code>. <a href="https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart">ant CLI</a></td></tr>
   </table></div>
@@ -407,6 +407,7 @@ KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAS
     <tr><td><code>lab/hub.sh</code></td><td>The fleet agent installed from the chart as an in-cluster hub, with a least-privilege kubeconfig per cluster.</td><td>No (Claude API)</td></tr>
     <tr><td><code>lab/measure-job.json</code></td><td>The measurement Job the in-cluster agent runs: a stepped load test, then <code>tokengrid curve</code>.</td><td>No</td></tr>
     <tr><td><code>lab/react.sh</code></td><td>The fast path: a sleeping provider stays asleep while the gateway is quiet and is woken when requests arrive; a flooded model gets a second replica without waiting for the cycle.</td><td>No</td></tr>
+    <tr><td><code>lab/aws/sglang-fleet.yaml</code></td><td>SGLang on real GPUs: an EKS cluster with two T4 nodes (<code>cluster-sglang.yaml</code>), two SGLang replicas under light load. One is reported spare, removed, and the change verified against live latency. About $1.25 an hour.</td><td>No (costs money)</td></tr>
     <tr><td><code>lab/aws/</code></td><td>The real-GPU run: an EKS cluster with an A10G and a T4, real vLLM, the real DCGM exporter, an in-cluster load test, and the two measured curves. About $1.80 an hour.</td><td>No (costs money)</td></tr>
     <tr><td><code>lab/httproute.sh</code></td><td>Gateway API: moves an HTTPRoute's backend weights, then forces a change that cannot be verified and requires the rollback.</td><td>No</td></tr>
     <tr><td><code>lab/gateway-traffic.sh</code></td><td>Traffic follows the weights: Envoy Gateway serves the HTTPRoute with two backends behind it, and the share of 400 requests each one answers must move to each split Tokengrid applies.</td><td>Yes</td></tr>

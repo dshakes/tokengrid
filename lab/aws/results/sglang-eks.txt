@@ -1,0 +1,70 @@
+# tokengrid --model-server sglang start   (EKS, two T4 nodes, SGLang 1.0.1 serving Qwen2.5 0.5B, 2 replicas)
+Found Prometheus: service prometheus in namespace lab. Connected at http://127.0.0.1:<port>.
+Found 1 model server(s) in namespace lab.
+
+1. Checking what Tokengrid needs
+
+[ok  ] Prometheus answers
+[ok  ] GPU metrics: series from `avg_over_time(DCGM_FI_DEV_GPU_UTIL[5m]) or avg_over_time(DCGM_FI_DEV_GPU_UTIL_RATIO[5m]) * 100`
+[ok  ] model server metrics (SGLang)
+[ok  ] first-token histogram has a 1.0s bucket
+[ok  ] can read Deployments in namespace lab (needed for apply)
+[ok  ] Claude API credentials in the environment (needed for --agent)
+
+2. What is running (last hour)
+
+  model                       GPU type                   GPUs  capacity
+  lab/chat                    Tesla T4                      2  not measured
+
+
+# tokengrid --model-server sglang prom --hours 0.2
+reserved GPU-hours observed: 0.8
+tokens within first-token target per GPU-hour: 130901
+
+  unallocated        0.0 h    0%  
+  cold model         0.0 h    0%  
+  spare replica      0.4 h   50%  ####################
+  light load         0.0 h    0%  
+  working            0.4 h   50%  ####################
+
+by GPU type (tokens within target per GPU-hour):
+  Tesla T4                          130901
+
+# tokengrid --model-server sglang set chat-sglang=1 --ttft 1.0 --settle 60 --approve
+{
+  "ok": true,
+  "namespace": "lab",
+  "events": [
+    {
+      "event": "proposed",
+      "step": {
+        "target": "chat-sglang",
+        "model": "chat-sglang",
+        "from": 2,
+        "to": 1
+      }
+    },
+    {
+      "event": "applied",
+      "step": {
+        "target": "chat-sglang",
+        "model": "chat-sglang",
+        "from": 2,
+        "to": 1
+      }
+    },
+    {
+      "event": "verified",
+      "step": {
+        "target": "chat-sglang",
+        "model": "chat-sglang",
+        "from": 2,
+        "to": 1
+      }
+    }
+  ],
+  "stale": []
+}
+
+# tokengrid journal
+1 entries, chain intact

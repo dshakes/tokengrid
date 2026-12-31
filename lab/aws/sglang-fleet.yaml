@@ -9,6 +9,8 @@ kind: Deployment
 metadata: { name: chat-sglang, namespace: lab }
 spec:
   replicas: 2
+  # Every GPU is in use, so a new pod can only start after an old one stops.
+  strategy: { rollingUpdate: { maxSurge: 0, maxUnavailable: 1 } }
   selector: { matchLabels: { app: chat-sglang } }
   template:
     metadata:
@@ -24,7 +26,8 @@ spec:
           args: ["--model-path", "Qwen/Qwen2.5-0.5B-Instruct", "--served-model-name", "lab/chat", "--host", "0.0.0.0", "--port", "8000", "--enable-metrics"]
           ports: [{ containerPort: 8000 }]
           resources: { limits: { nvidia.com/gpu: 1 } }
-          readinessProbe: { httpGet: { path: /health, port: 8000 }, periodSeconds: 5, failureThreshold: 240 }
+          # SGLang's /health runs a generation, too slow for a probe; /v1/models only answers.
+          readinessProbe: { httpGet: { path: /v1/models, port: 8000 }, periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 240 }
           volumeMounts: [{ name: shm, mountPath: /dev/shm }]
       volumes: [{ name: shm, emptyDir: { medium: Memory, sizeLimit: 2Gi } }]
 ---
