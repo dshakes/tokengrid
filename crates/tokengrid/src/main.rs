@@ -418,11 +418,13 @@ enum Source {
     },
     /// Check the audit journal's hash chain.
     Journal { path: PathBuf },
-    /// Serve the fleet report and replica advice to any agent over the Model Context
-    /// Protocol, on standard input and output. Read-only.
+    /// Serve the fleet to a coding agent (Claude Code, Cursor, Codex) or any other client
+    /// over the Model Context Protocol, on standard input and output: the fleet report,
+    /// replica advice, live latency and, with `--journal`, what was changed lately.
+    /// Read-only. With no `--url` it finds the Prometheus in the cluster itself.
     Mcp {
         /// As for `prom`: repeatable, `name=URL` for several clusters.
-        #[arg(long, required = true)]
+        #[arg(long)]
         url: Vec<String>,
         #[arg(long, default_value = "1.0")]
         ttft: String,
@@ -2476,12 +2478,29 @@ async fn run(cli: &Cli) -> Result<u8> {
         }
         Source::Prom { url, hours, ttft } => prom::samples(url, *hours, ttft).await?,
         Source::Mcp { url, ttft, curves } => {
+            // With no --url, find the Prometheus as `start` does. Nothing may be printed
+            // here: standard output is the protocol.
+            let mut kept = None;
+            let urls = if url.is_empty() {
+                let found = k8s::discover().await?;
+                let (ns, service, port) = found
+                    .prometheus
+                    .first()
+                    .context("no Prometheus service found in the cluster; pass --url")?;
+                let (local, forward) = forward(ns, service, *port)?;
+                kept = Some(forward);
+                vec![local]
+            } else {
+                url.clone()
+            };
             let server = mcp::Fleet {
-                urls: url.clone(),
+                urls,
                 ttft: ttft.clone(),
-                curves: curves.clone(),
+                curves: curves.clone().or_else(|| cli.curves.clone()),
+                journal: journal.map(std::path::Path::to_path_buf),
             };
             mcp::serve(server).await?;
+            drop(kept);
             return Ok(0);
         }
         Source::Csv { path } => csv::Reader::from_path(path)

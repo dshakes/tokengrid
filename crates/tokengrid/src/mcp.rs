@@ -1,7 +1,8 @@
 //! Lets any agent question the fleet over the Model Context Protocol.
 //!
-//! Read-only: the same two views the built-in capacity agent reads. Runs on
-//! standard input and output, so the client that starts it decides who may ask.
+//! Read-only: the views the built-in agents read (the fleet report, replica advice,
+//! live latency and what earlier runs changed). Runs on standard input and output, so
+//! the client that starts it, a coding agent for instance, decides who may ask.
 
 use std::path::PathBuf;
 
@@ -10,13 +11,15 @@ use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::{advise, analyse, curve, prom};
+use crate::{advise, analyse, curve, journal, prom};
 
 #[derive(Clone)]
 pub struct Fleet {
     pub urls: Vec<String>,
     pub ttft: String,
     pub curves: Option<PathBuf>,
+    /// The journal file `recent_changes` reads, when the server was given one.
+    pub journal: Option<PathBuf>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -31,6 +34,18 @@ pub struct AdviceInput {
     hours: f64,
     /// Spare capacity above observed peak, as a fraction from 0 to 1.
     headroom: f64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct LatencyInput {
+    /// Minutes to look back over, from 1 to 1440.
+    minutes: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct RecentInput {
+    /// How many of the latest journal entries to return, from 1 to 50.
+    count: usize,
 }
 
 fn check(hours: f64) -> Result<f64, String> {
@@ -72,6 +87,44 @@ impl Fleet {
         };
         serde_json::to_string(&advise::advise(&samples, &curves, i.headroom))
             .map_err(|e| e.to_string())
+    }
+
+    #[tool(
+        description = "Live latency: the share of requests whose first token arrived inside the target over the last `minutes`, fleet-wide. `share_inside_target` is null when there were no requests to judge."
+    )]
+    async fn latency(&self, Parameters(i): Parameters<LatencyInput>) -> Result<String, String> {
+        if !(1..=1440).contains(&i.minutes) {
+            return Err("minutes must be from 1 to 1440".into());
+        }
+        let url = self.urls.first().ok_or("no Prometheus URL")?;
+        let base = url.split_once('=').map_or(url.as_str(), |(_, u)| u);
+        let share = prom::slo_share(base, &self.ttft, i.minutes * 60)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        Ok(
+            serde_json::json!({ "target_seconds": self.ttft, "share_inside_target": share })
+                .to_string(),
+        )
+    }
+
+    #[tool(
+        description = "What Tokengrid proposed and did lately, newest last: the latest `count` entries of its hash-chained journal, each with the steps, whether each was verified or rolled back, and an agent run's goal and report. Read this before proposing a change that may already have been tried."
+    )]
+    async fn recent_changes(
+        &self,
+        Parameters(i): Parameters<RecentInput>,
+    ) -> Result<String, String> {
+        if !(1..=50).contains(&i.count) {
+            return Err("count must be from 1 to 50".into());
+        }
+        let path = self
+            .journal
+            .as_deref()
+            .ok_or("this server was started without --journal, so it has no record to read")?;
+        let lines = journal::recent(path, i.count)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        Ok(format!("[{}]", lines.join(",")))
     }
 }
 
