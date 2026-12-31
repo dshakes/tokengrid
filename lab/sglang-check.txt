@@ -1,0 +1,64 @@
+TG-BEGIN Thu Dec 31 14:57:20 UTC 2026
+gpu: Tesla T4, 15360 MiB
+sglang: 1.0.1
+--- names on the server's own /metrics
+sglang:num_running_reqs 1
+sglang:num_queue_reqs 1
+sglang:generation_tokens_total 2
+sglang:time_to_first_token_seconds_count 2
+ttft bucket le=1.0: 2
+model label: sglang:generation_tokens_total{engine_type="unified",is_streaming="false",model_name="Qwen/Qwen2.5-0.5B-Instruct"} 4247.0
+dcgm series: 1
+tokengrid 0.0.4
+--- tokengrid --model-server sglang prom
+reserved GPU-hours observed: 0.2
+tokens within first-token target per GPU-hour: 14601
+
+  unallocated        0.0 h    0%  
+  cold model         0.1 h   50%  ####################
+  spare replica      0.0 h    0%  
+  light load         0.0 h    0%  
+  working            0.1 h   50%  ####################
+
+by GPU type (tokens within target per GPU-hour):
+  Tesla T4                           14601
+
+models holding GPUs while serving nothing (GPU-hours):
+  Qwen/Qwen2.5-0.5B-Instruct       0.1
+exit 0
+--- same, json
+{
+  "gpu_hours": 0.16666666666666666,
+  "hours": {
+    "unallocated": 0.0,
+    "cold_model": 0.08333333333333333,
+    "spare_replica": 0.0,
+    "light_load": 0.0,
+    "working": 0.08333333333333333
+  },
+  "tokens": 4832.879305232558,
+  "slo_tokens": 2433.4346287019443,
+  "slo_tokens_per_gpu_hour": 14600.607772211666,
+  "by_gpu_type": {
+    "Tesla T4": 14600.607772211666
+  },
+  "cold_models": [
+    [
+      "Qwen/Qwen2.5-0.5B-Instruct",
+      0.08333333333333333
+    ]
+  ],
+  "ttft_unknown_rows": 0
+}
+--- without the preset (vLLM names), for contrast
+reserved GPU-hours observed: 0.2
+tokens within first-token target per GPU-hour: 0
+
+  unallocated        0.2 h  100%  ########################################
+  cold model         0.0 h    0%  
+  spare replica      0.0 h    0%  
+  light load         0.0 h    0%  
+  working            0.0 h    0%  
+--- mcp latency tool
+{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"target_seconds\":\"1.0\",\"share_inside_target\":0.7471260735517475}"}],"isError":false}}
+TG-END Thu Dec 31 15:27:54 UTC 2026

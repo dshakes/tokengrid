@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tokengrid docs</title>
 <meta name="description" content="Install Tokengrid, run the lab, give the operator agent a goal, and run it in your cluster. Commands, options, targets, the gate, and what each lab script proves.">
+<link rel="icon" type="image/svg+xml" href="assets/logo.svg">
 <link rel="stylesheet" href="site.css">
 <style>
 .docs { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 48px; padding-top: 36px; padding-bottom: 80px; }
@@ -142,7 +143,7 @@ args = ["mcp"]</pre></div></td></tr>
     <tr><th>Need</th><th>Why</th><th>Check</th></tr>
     <tr><td>Prometheus</td><td>Every reading comes from it</td><td rowspan="4"><code>tokengrid doctor --url $PROM --namespace &lt;ns&gt;</code> prints one line per need and says what to fix</td></tr>
     <tr><td>GPU metrics: NVIDIA DCGM exporter, or AMD's exporter with <code>--gpu-vendor amd</code></td><td>Which GPU is which type, and which pod holds it</td></tr>
-    <tr><td>vLLM or SGLang metrics on the model servers</td><td>Tokens served and first-token latency. <code>--model-server sglang</code> reads SGLang's names (mapped from its source, not yet run against a server)</td></tr>
+    <tr><td>vLLM or SGLang metrics on the model servers</td><td>Tokens served and first-token latency. <code>--model-server sglang</code> reads SGLang's names (run against SGLang 1.0.1 on one GPU host)</td></tr>
     <tr><td>A first-token histogram bucket at your target</td><td>The latency check counts requests inside that bucket</td></tr>
     <tr><td>Claude API credentials</td><td>Only for <code>operate</code>, <code>ask</code> and <code>--agent</code></td><td><code>ant auth login</code>, or set <code>ANTHROPIC_API_KEY</code>. <a href="https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart">ant CLI</a></td></tr>
   </table></div>

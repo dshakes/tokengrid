@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-wordmark-dark.svg">
+    <img src="docs/assets/logo-wordmark-light.svg" alt="tokengrid" width="280">
+  </picture>
+</p>
+
 <a href="https://dshakes.github.io/tokengrid/">
   <img src="docs/assets/hero.svg" alt="Tokengrid: stop paying for idle GPUs. A recorded lab run: given the goal to free GPUs for batch work safely, the agent slept an idle model, removed a spare replica and handed two A100s to batch. Three of three changes verified; p95 first-token latency 0.25 s against a 1.0 s target." width="100%">
 </a>
@@ -200,7 +207,7 @@ Pre-alpha. "Lab" means it ran end to end on local clusters with **simulated GPUs
 <!-- status:start (generated from docs/data/status.json by docs/data/bundle.py) -->
 | Piece | Today | Checked in | Not yet |
 |---|---|---|---|
-| Observe | Where reserved GPU-hours go, one or several clusters; NVIDIA by default, an AMD preset, or your own GPU query; vLLM metrics by default, an SGLang preset | lab, CI; real A10G and T4 on AWS through the real DCGM exporter; the AMD preset is built from the exporter's documentation and has not met hardware; the SGLang preset is built from SGLang's source and has not met an SGLang server | AMD on real hardware; SGLang against a real server; presets for Intel |
+| Observe | Where reserved GPU-hours go, one or several clusters; NVIDIA by default, an AMD preset, or your own GPU query; vLLM metrics by default, an SGLang preset | lab, CI; real A10G and T4 on AWS through the real DCGM exporter; the AMD preset is built from the exporter's documentation and has not met hardware; the SGLang preset read a real SGLang 1.0.1 server on a T4 on AWS, one GPU host and not a cluster (lab/sglang-check.sh, output in lab/sglang-check.txt) | AMD on real hardware; SGLang inside a cluster; presets for Intel |
 | Measure | Capacity curve per model and GPU type | lab; real vLLM on an A10G and a T4 on AWS; Qwen2.5 7B on one A10G and as one replica across two A10Gs | Models that need more than one node |
 | Advise | Replicas from forecast demand, with the season and the safety margin learned from each model's own history; replay; backtest | lab, CI; the learned forecast on synthetic series, and in a five-hour lab run where the season was learned and not given: the model slept 29 of 55 minutes, none of its 5 requests failed, and after its traffic stopped it was not woken again | The learned forecast on production traffic |
 | Act on GPUs | Replicas, sleep and wake, Kueue quota, llm-d scorer weights, Dynamo service replicas, HPA and KEDA bounds; a fast path between cycles for queues and wake-on-request; verify and roll back | lab, CI; Dynamo against the real 1.4.2 operator with its mocker engine; the fast path, an HPA floor and a KEDA 2.21.2 floor live in the lab; sleep, wake and a rollback on real GPUs on AWS; a Dynamo vLLM worker scaled 1 to 2 on real GPUs; a two-GPU replica scaled 1 to 2 | Dynamo's disaggregated prefill and decode on GPUs |
