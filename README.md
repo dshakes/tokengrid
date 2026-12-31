@@ -59,7 +59,7 @@ cargo run --release -- start --url http://127.0.0.1:19090 --namespace lab   # ch
 **In your cluster, proposing only.** The chart gives it the least access it can work with: it cannot delete, create pods or read Secrets.
 
 ```sh
-helm -n <your models> install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.1 \
+helm -n <your models> install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.2 \
   --set prometheus=http://prometheus:9090
 ```
 
@@ -118,7 +118,7 @@ Pre-alpha. "Lab" means it ran end to end on local clusters with **simulated GPUs
 | Providers | Cheapest-first split, applied to a LiteLLM gateway or to any Gateway API HTTPRoute; requests, failures and tokens per provider from the gateway's metrics; what Anthropic and OpenAI billed, beside the estimate | lab, CI; HTTPRoute weights applied and rolled back in the lab, with no gateway behind the route; billing against a local stand-in only | Billing checked against the real provider APIs; traffic shown following HTTPRoute weights |
 | Global | Exact placement across clusters and GPU types (an integer program, greedy as the fallback), with optional cover for losing a cluster; what to reserve | lab with two clusters: measured, placed, applied, traffic moved; the published v0.0.1 chart and image run as an in-cluster hub that applied a cover plan across both | Solve time on a large fleet |
 | Agent | Operates toward a goal in one cluster or across several, one gated and verified change at a time; investigates a rollback without being able to change anything; reads its earlier runs; can run your load test; answers questions | lab, live runs: a rollback, a two-cycle continuous run, its own load test, a run from inside the cluster, one run that moved a model across two clusters, and an investigation of a real rollback; the gate in unit tests; one run on real GPUs on AWS; a forced fleet halt across two clusters; its load test run as a Job in the cluster | Continuous mode run for days |
-| Deploy | Non-root image pinned by digest, Helm chart, least-privilege RBAC, runs as a controller in the cluster | lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI; image and chart v0.0.1 published to ghcr.io; the published chart installed in the lab | Signing and SBOM are in the release workflow and first run at the next tag |
+| Deploy | Non-root image pinned by digest, Helm chart, least-privilege RBAC, runs as a controller in the cluster | lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI; image and chart v0.0.2 published to ghcr.io with an SBOM and build provenance, both signed; cosign verify passes for each; the published v0.0.1 chart installed in the lab | The v0.0.2 chart was rendered from the registry, not installed in a cluster |
 | Records | Hash-chained journal, on disk or replicated on NATS JetStream; OpenTelemetry traces; MCP server | lab; the replicated journal on three NATS servers with one deleted mid-run | The replicated journal with NATS credentials and TLS |
 <!-- status:end -->
 

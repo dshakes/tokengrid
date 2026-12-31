@@ -82,14 +82,14 @@ cargo run --release -- start --url http://127.0.0.1:19090 --namespace lab</pre><
     <div class="step"><div>
       <h3>Install it in your cluster, proposing only</h3>
       <p>The chart gives it the least access it can work with: it cannot delete, create pods or read Secrets. As installed it writes plans and changes nothing.</p>
-      <div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.1 \
+      <div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.2 \
   --set prometheus=http://prometheus:9090</pre></div>
       <p>More: <a href="#deploy">Run it in the cluster</a>.</p>
     </div></div>
     <div class="step"><div>
       <h3>Let it act</h3>
       <p>When the plans look right, approve. Every change is then verified against your latency target and rolled back on a miss; the journal records each one.</p>
-      <div class="codebox"><pre>helm -n &lt;your models&gt; upgrade tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.1 \
+      <div class="codebox"><pre>helm -n &lt;your models&gt; upgrade tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.2 \
   --reuse-values --set approve=true</pre></div>
       <p>More: <a href="#concepts">Concepts</a>, <a href="#records">Records</a>.</p>
     </div></div>
@@ -335,7 +335,7 @@ KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAS
 <section id="deploy" data-group="Guides">
   <h2>Run it in the cluster</h2>
   <p>The image is distroless and runs as a non-root user with a read-only root filesystem. As installed it only proposes.</p>
-  <div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.1 \
+  <div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.2 \
   --set prometheus=http://prometheus:9090</pre></div>
   <p>Without Helm: <code>kubectl -n &lt;your models&gt; apply -f deploy/tokengrid.yaml</code>, which is the chart rendered with its defaults.</p>
   <div class="tablewrap"><table>

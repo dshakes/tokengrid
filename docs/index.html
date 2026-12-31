@@ -566,9 +566,9 @@ const pct = (x) => Math.round(100 * x) + "%";
       ["Get a plan, read it, then decide", "Nothing here writes to the cluster. The plan is a JSON file you can review.", "tokengrid --advise curves/ prom --url http://prometheus:9090 > advice.json\ntokengrid apply advice.json --namespace <your models> --prom http://prometheus:9090"],
     ]],
     ["Running in the cluster", [
-      ["Use the published image", "A non-root image with nothing in it but the binary. The chart pulls it; build your own from the repository if you prefer.", "docker pull ghcr.io/dshakes/tokengrid:v0.0.1"],
-      ["Install with Helm, proposing only", "It gets the least access it can work with: it cannot delete, create pods or read secrets.", "helm -n <your models> install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.1 \\\n  --set prometheus=http://prometheus:9090"],
-      ["Turn it on when the plans look right", "Set approve to act on its own plans, or give it a goal to run the operator agent on a loop.", "helm -n <your models> upgrade tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.1 --reuse-values --set approve=true\n# or: --set goal=\"Keep batch supplied with every GPU serving does not need.\""],
+      ["Use the published image", "A non-root image with nothing in it but the binary. The chart pulls it; build your own from the repository if you prefer.", "docker pull ghcr.io/dshakes/tokengrid:v0.0.2"],
+      ["Install with Helm, proposing only", "It gets the least access it can work with: it cannot delete, create pods or read secrets.", "helm -n <your models> install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.2 \\\n  --set prometheus=http://prometheus:9090"],
+      ["Turn it on when the plans look right", "Set approve to act on its own plans, or give it a goal to run the operator agent on a loop.", "helm -n <your models> upgrade tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.2 --reuse-values --set approve=true\n# or: --set goal=\"Keep batch supplied with every GPU serving does not need.\""],
     ]],
   ];
   const tabs = $("paths");
