@@ -316,7 +316,7 @@ enum Source {
         #[arg(long)]
         prices: Option<PathBuf>,
         /// The gateway that splits one model across the clusters, with a route named
-        /// after each: `CLUSTER:GATEWAY=MODEL`.
+        /// after each: `CLUSTER:GATEWAY=MODEL`. GATEWAY is as for `route --gateway`.
         #[arg(long, value_name = "CLUSTER:GATEWAY=MODEL")]
         gateway: Option<String>,
         /// Keep operating: run again every this many seconds. After a rollback in any
@@ -360,7 +360,8 @@ enum Source {
     },
     /// Stage 4: split one model's traffic across routes (own GPUs, providers) from a
     /// routes file, cheapest first within limits. With `--gateway`, apply the weights
-    /// to a `LiteLLM` gateway; a dry run unless `--approve` is given.
+    /// to a `LiteLLM` gateway or a Gateway API `HTTPRoute`; a dry run unless `--approve`
+    /// is given.
     Route {
         /// JSON array of `{name, price_per_mtok, tokens_per_min_limit, error_rate}`.
         routes: PathBuf,
@@ -370,7 +371,8 @@ enum Source {
         /// A route failing more often than this gets no traffic.
         #[arg(long, default_value_t = 0.05)]
         max_error_rate: f64,
-        /// `ConfigMap` and Deployment name of the gateway to change.
+        /// The `ConfigMap` and Deployment name of a `LiteLLM` gateway, or
+        /// `httproute/<name>/<rule>` (in `--namespace`; routes are its backendRef names).
         #[arg(long, requires = "namespace", requires = "prom")]
         gateway: Option<String>,
         #[arg(long)]
@@ -977,7 +979,7 @@ impl agent::Hands for FleetHands<'_> {
         {
             let (site, _) = self.site(&format!("{at}:"))?;
             for (cluster, share) in shares {
-                let target = format!("gateway/{name}/{cluster}");
+                let target = k8s::weight_target(name, cluster);
                 let from = site.cluster.get(&target).await?;
                 let to = i32::try_from(*share).unwrap_or(100);
                 if from != to {
@@ -1536,7 +1538,7 @@ async fn run_route(
     let cluster = k8s::Deployments::new(&act.namespace).await?;
     let mut steps = Vec::new();
     for share in &split.shares {
-        let target = format!("gateway/{gateway}/{}", share.name);
+        let target = k8s::weight_target(gateway, &share.name);
         steps.push(Step {
             from: cluster.get(&target).await?,
             to: i32::try_from(share.weight)?,
