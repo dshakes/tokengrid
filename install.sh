@@ -20,6 +20,15 @@ TMP="$(mktemp -d)"
 trap 'rm -r "$TMP"' EXIT
 curl -fsSL "$BASE/$FILE" -o "$TMP/$FILE"
 curl -fsSL "$BASE/sha256sums.txt" -o "$TMP/sha256sums.txt"
+if command -v cosign >/dev/null 2>&1; then
+  curl -fsSL "$BASE/sha256sums.txt.cosign.bundle" -o "$TMP/sums.bundle"
+  cosign verify-blob "$TMP/sha256sums.txt" --bundle "$TMP/sums.bundle" \
+    --certificate-identity-regexp "^https://github.com/$REPO/\.github/workflows/release\.yml@refs/tags/v" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null 2>&1 \
+    || { echo "sha256sums.txt is not signed by this repository's release workflow: refusing to install" >&2; exit 1; }
+else
+  echo "cosign not found: checking the sha256 only, not the signature on it"
+fi
 WANT="$(grep " $FILE\$" "$TMP/sha256sums.txt" | cut -d' ' -f1)"
 if command -v sha256sum >/dev/null 2>&1; then GOT="$(sha256sum "$TMP/$FILE" | cut -d' ' -f1)"; else GOT="$(shasum -a 256 "$TMP/$FILE" | cut -d' ' -f1)"; fi
 [ -n "$WANT" ] && [ "$WANT" = "$GOT" ] || { echo "checksum mismatch for $FILE: refusing to install" >&2; exit 1; }

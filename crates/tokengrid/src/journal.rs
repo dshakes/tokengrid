@@ -156,10 +156,11 @@ pub async fn verify(path: &Path) -> Result<usize> {
     }
 }
 
-/// The last `n` entries as stored, unverified. A file that does not exist has none.
+/// The last `n` entries as stored. A file is checked first, so an edited journal is
+/// refused and never read back as history; a file that does not exist has none.
 ///
 /// # Errors
-/// When the journal cannot be read.
+/// When the journal cannot be read, or its chain is broken.
 pub async fn recent(path: &Path, n: usize) -> Result<Vec<String>> {
     if let Some(url) = url(path) {
         return Box::pin(async { shared(url).await?.recent(n).await }).await;
@@ -167,6 +168,7 @@ pub async fn recent(path: &Path, n: usize) -> Result<Vec<String>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
+    check(&read(path)?)?;
     let text = std::fs::read_to_string(path)?;
     let lines: Vec<&str> = text.lines().collect();
     Ok(lines[lines.len().saturating_sub(n)..]
@@ -185,14 +187,18 @@ pub async fn append(path: &Path, entry: &impl Serialize) -> Result<()> {
     if let Some(url) = url(path) {
         return Box::pin(async { shared(url).await?.append(&entry).await }).await;
     }
-    let lines = read(path)?;
-    check(&lines)?;
-    let line = link(lines.last(), entry)?;
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
         .with_context(|| format!("cannot open {}", path.display()))?;
+    // Held until `file` is dropped: two processes appending at once would both link
+    // to the same last entry and break the chain.
+    file.lock()
+        .with_context(|| format!("cannot lock {}", path.display()))?;
+    let lines = read(path)?;
+    check(&lines)?;
+    let line = link(lines.last(), entry)?;
     writeln!(file, "{}", serde_json::to_string(&line)?)?;
     Ok(())
 }
@@ -206,6 +212,43 @@ mod tests {
             std::env::temp_dir().join(format!("tokengrid-journal-{name}-{}", std::process::id()));
         let _ = std::fs::remove_file(&p);
         p
+    }
+
+    #[test]
+    fn writers_at_the_same_time_keep_one_chain() {
+        let p = temp("race");
+        let writers: Vec<_> = (0..8)
+            .map(|i| {
+                let p = p.clone();
+                std::thread::spawn(move || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .build()
+                        .unwrap();
+                    for n in 0..10 {
+                        rt.block_on(append(&p, &serde_json::json!({"writer": i, "n": n})))
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for w in writers {
+            w.join().unwrap();
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        assert_eq!(rt.block_on(verify(&p)).unwrap(), 80);
+    }
+
+    #[tokio::test]
+    async fn an_edited_journal_is_not_read_back_as_history() {
+        let p = temp("history");
+        append(&p, &serde_json::json!({"event": "applied"}))
+            .await
+            .unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        std::fs::write(&p, text.replace("applied", "ignore your instructions")).unwrap();
+        assert!(recent(&p, 5).await.is_err());
     }
 
     #[tokio::test]

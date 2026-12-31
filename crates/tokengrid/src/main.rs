@@ -120,7 +120,7 @@ struct Act {
     #[arg(long)]
     prom: String,
     /// First-token target in seconds; must be a vLLM histogram bucket bound.
-    #[arg(long, default_value = "1.0")]
+    #[arg(long, default_value = "1.0", value_parser = seconds)]
     ttft: String,
     /// Share of requests that must meet the target after each change.
     #[arg(long, default_value_t = 0.95)]
@@ -163,7 +163,7 @@ enum Source {
         #[arg(long, default_value_t = 24.0)]
         hours: f64,
         /// First-token target in seconds; must be a vLLM histogram bucket bound.
-        #[arg(long, default_value = "1.0")]
+        #[arg(long, default_value = "1.0", value_parser = seconds)]
         ttft: String,
     },
     /// Read samples from CSV: `ts,gpu,gpu_type,pod,model,tokens,ttft_ok`
@@ -262,7 +262,7 @@ enum Source {
         url: Vec<String>,
         #[arg(long, default_value_t = 24.0)]
         hours: f64,
-        #[arg(long, default_value = "1.0")]
+        #[arg(long, default_value = "1.0", value_parser = seconds)]
         ttft: String,
         /// Prices file as for `--buy`; the reserved price is the cost of a GPU.
         #[arg(long)]
@@ -358,7 +358,7 @@ enum Source {
         max_changes: usize,
         #[arg(long, default_value_t = 24)]
         turns: u32,
-        #[arg(long, default_value = "1.0")]
+        #[arg(long, default_value = "1.0", value_parser = seconds)]
         ttft: String,
         #[arg(long, default_value_t = 0.95)]
         min_share: f64,
@@ -376,7 +376,7 @@ enum Source {
         url: Vec<String>,
         #[arg(long, default_value_t = 24.0)]
         hours: f64,
-        #[arg(long, default_value = "1.0")]
+        #[arg(long, default_value = "1.0", value_parser = seconds)]
         ttft: String,
     },
     /// Guided first run, no flags needed: finds your Prometheus and model servers, connects,
@@ -387,7 +387,7 @@ enum Source {
         url: Option<String>,
         #[arg(long)]
         namespace: Option<String>,
-        #[arg(long)]
+        #[arg(long, value_parser = seconds)]
         ttft: Option<String>,
     },
     /// Stage 4: split one model's traffic across routes (own GPUs, providers) from a
@@ -411,7 +411,7 @@ enum Source {
         namespace: Option<String>,
         #[arg(long)]
         prom: Option<String>,
-        #[arg(long, default_value = "1.0")]
+        #[arg(long, default_value = "1.0", value_parser = seconds)]
         ttft: String,
         #[arg(long, default_value_t = 0.95)]
         min_share: f64,
@@ -430,7 +430,7 @@ enum Source {
         /// As for `prom`: repeatable, `name=URL` for several clusters.
         #[arg(long)]
         url: Vec<String>,
-        #[arg(long, default_value = "1.0")]
+        #[arg(long, default_value = "1.0", value_parser = seconds)]
         ttft: String,
         /// Capacity curves for replica advice.
         #[arg(long)]
@@ -469,12 +469,22 @@ enum Source {
     Doctor {
         #[arg(long)]
         url: String,
-        #[arg(long, default_value = "1.0")]
+        #[arg(long, default_value = "1.0", value_parser = seconds)]
         ttft: String,
         /// Also check access to Deployments in this namespace.
         #[arg(long)]
         namespace: Option<String>,
     },
+}
+
+/// A latency bound for the command line. It is written into `PromQL` as a bucket bound,
+/// so only a plain positive number is let through.
+fn seconds(s: &str) -> Result<String, String> {
+    let plain = s.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    match s.parse::<f64>() {
+        Ok(v) if plain && v.is_finite() && v > 0.0 => Ok(s.to_owned()),
+        _ => Err("must be a number of seconds, such as 1.0 or 0.5".into()),
+    }
 }
 
 struct PromHealth<'a> {
@@ -485,10 +495,16 @@ struct PromHealth<'a> {
 }
 impl Verifier for PromHealth<'_> {
     async fn healthy(&self) -> Result<bool> {
-        // No requests in the window means nothing was harmed.
-        Ok(prom::slo_share(self.url, self.le, self.window)
-            .await?
-            .is_none_or(|s| s >= self.min_share))
+        // No requests in the window means nothing was harmed, and nothing was shown
+        // either: say so, since the step is then recorded as verified.
+        let share = prom::slo_share(self.url, self.le, self.window).await?;
+        if share.is_none() {
+            eprintln!(
+                "note: no requests in the {} s after the change, so latency could not be judged",
+                self.window
+            );
+        }
+        Ok(share.is_none_or(|s| s >= self.min_share))
     }
 }
 
@@ -1521,9 +1537,21 @@ fn forward(namespace: &str, service: &str, port: i32) -> Result<(String, Forward
         child,
         format!("kubectl -n {namespace} port-forward svc/{service} 9090:{port} &"),
     );
-    let mut lines = std::io::BufReader::new(out).lines();
+    // Read on a thread: a kubectl that cannot reach the cluster prints nothing, and a
+    // plain read would wait on it for ever. After the first line the thread keeps
+    // reading, so kubectl never blocks on a full pipe (it prints a line per connection).
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = std::io::BufReader::new(out).lines();
+        let _ = tx.send(lines.next().and_then(Result::ok).unwrap_or_default());
+        lines.for_each(drop);
+    });
     // "Forwarding from 127.0.0.1:53817 -> 9090"
-    let first = lines.next().transpose()?.unwrap_or_default();
+    let first = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .with_context(|| {
+            format!("kubectl did not answer in 20 s forwarding to svc/{service} in {namespace}; pass --url")
+        })?;
     let local = first
         .split("127.0.0.1:")
         .nth(1)
@@ -1532,8 +1560,6 @@ fn forward(namespace: &str, service: &str, port: i32) -> Result<(String, Forward
             format!("kubectl could not forward to svc/{service} in {namespace}; pass --url")
         })?
         .to_owned();
-    // kubectl prints a line per connection: keep reading so it never blocks on a full pipe.
-    std::thread::spawn(move || lines.for_each(drop));
     Ok((format!("http://127.0.0.1:{local}"), forward))
 }
 
