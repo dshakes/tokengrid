@@ -1,6 +1,6 @@
 [package]
 name = "tokengrid"
-version = "0.0.1"
+version = "0.0.2"
 description = "Decision plane for LLM inference: observe, measure, advise, apply"
 edition.workspace = true
 license.workspace = true
