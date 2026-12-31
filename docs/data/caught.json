@@ -118,5 +118,17 @@
   "A replica on two GPUs was counted as two replicas.",
   "Replicas were counted by the GPUs a model held. With tensor parallelism across two A10Gs, a model that needed a second replica was told to keep what it had.",
   "Replicas are counted by pod, the advice carries GPUs per replica, and placement takes that many GPUs from the pool for each one."
+ ],
+ [
+  "Found in the cluster",
+  "The published image ran on x86_64 only.",
+  "The chart installed from the registry, and its pod could not pull the image on an arm64 node. CI built and ran the image on x86_64 and never met another architecture.",
+  "The image is cross-compiled for x86_64 and arm64 in one build; both were built and run, and the arm64 one ran the chart in the lab."
+ ],
+ [
+  "Found by review",
+  "Two writers at once broke the journal's chain.",
+  "An independent audit found that the journal file was read, then appended, with no lock: two processes linked to the same last entry. A test with eight writers reproduced it.",
+  "The file is locked for the whole read, check and append. The test fails without the lock and passes with it."
  ]
 ]

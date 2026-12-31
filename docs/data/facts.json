@@ -104,7 +104,7 @@
  "httproute": "Run in the lab: an HTTPRoute's two backends went from 100 : 0 to **60 : 40**, and a change that could not be verified was rolled back to 60 : 40; journal intact. Only the Gateway API CRDs were installed, so this shows the writes, not traffic following them. `lab/httproute.sh` repeats it.",
  "journalNats": "Run in the lab on three NATS servers: one cycle recorded, one server deleted, a second cycle recorded, and the chain read back whole: **2 entries, chain intact**. `lab/journal.sh` repeats it.",
  "solver": "In one of the project's own placement tests the greedy rule paid $3.00 an hour for 250 tokens/s where one A100 plus one L40S costs **$2.50**; the exact placement finds it. Sixty generated fleets are checked against brute force. The two-cluster lab run passed with it.",
- "learned": "On a synthetic week the 40-minute pattern was found without being told and a flat model was given no season. It did not use fewer GPUs than the fixed setting on that data (2,733 GPU-steps against 2,723); what it removes is the setting.",
+ "learned": "On a synthetic week the 40-minute pattern was found without being told and a flat model was given no season. It did not use fewer GPUs than the fixed setting on that data (2,733 GPU-steps against 2,723); what it removes is the setting. In a five-hour lab run with the season learned, the model slept 29 of 55 minutes with 0 of 5 requests failed, and was not woken once in the two hours after its traffic stopped.",
  "billing": "Tested against a local stand-in for both cost APIs, not the real ones: no admin key was available. The key is read from the environment only, sent only over HTTPS, and never appears in an error.",
  "features": [
   {
