@@ -61,9 +61,13 @@ struct Cli {
     /// Capacity curves for `--buy`. Without them a GPU counts as needed whenever it did work.
     #[arg(long, global = true)]
     curves: Option<PathBuf>,
-    /// Append what was proposed and done to this hash-chained file.
+    /// Append what was proposed and done to this hash-chained file, or to
+    /// `nats://host:4222/<stream>` (auth: `NATS_CREDS` or `NATS_TOKEN`).
     #[arg(long, global = true)]
     journal: Option<PathBuf>,
+    /// Copies of a `nats://` journal stream created by this run; 3 in production.
+    #[arg(long, global = true, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=5))]
+    journal_replicas: u8,
     /// Size on the demand expected over the next this many minutes instead of the
     /// window's peak. A model with nothing expected sleeps; one asleep with demand
     /// due is woken. Set it longer than a model takes to start.
@@ -484,7 +488,7 @@ async fn execute_as(
         )
     };
     if let Some(path) = journal {
-        journal::append(path, &out)?;
+        journal::append(path, &out).await?;
     }
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(ok)
@@ -717,7 +721,7 @@ async fn run_tune(
     tried?;
     let out = serde_json::json!({ "ok": ok, "target": target, "from": start, "kept": keep, "trials": trials });
     if let Some(path) = journal {
-        journal::append(path, &out)?;
+        journal::append(path, &out).await?;
     }
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(ok)
@@ -871,7 +875,7 @@ impl agent::Hands for ClusterHands<'_> {
     }
 
     async fn history(&mut self) -> Result<String> {
-        history(self.journal)
+        history(self.journal).await
     }
 }
 
@@ -1050,35 +1054,32 @@ impl agent::Hands for FleetHands<'_> {
     }
 
     async fn history(&mut self) -> Result<String> {
-        history(self.cli.journal.as_deref())
+        history(self.cli.journal.as_deref()).await
     }
 }
 
 /// What earlier runs did, from the journal, for the agent.
-fn history(journal: Option<&std::path::Path>) -> Result<String> {
-    {
-        let Some(path) = journal.filter(|p| p.exists()) else {
-            return Ok("[]".to_owned());
-        };
-        let text = std::fs::read_to_string(path)?;
-        let lines: Vec<&str> = text.lines().collect();
-        let recent: Vec<serde_json::Value> = lines[lines.len().saturating_sub(8)..]
-            .iter()
-            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-            .map(|mut v| {
-                let entry = v["entry"].take();
-                let op = &entry["operate"];
-                if op.is_object() {
-                    serde_json::json!({ "ts": v["ts"], "goal": op["goal"], "changes": op["changes"],
-                        "report": op["finish"]["summary"], "goal_met": op["finish"]["goal_met"] })
-                } else {
-                    serde_json::json!({ "ts": v["ts"], "ok": entry["ok"], "dry_run": entry["dry_run"],
-                        "events": entry["events"], "steps": entry["steps"] })
-                }
-            })
-            .collect();
-        Ok(serde_json::to_string(&recent)?.chars().take(6000).collect())
-    }
+async fn history(journal: Option<&std::path::Path>) -> Result<String> {
+    let Some(path) = journal else {
+        return Ok("[]".to_owned());
+    };
+    let recent: Vec<serde_json::Value> = journal::recent(path, 8)
+        .await?
+        .iter()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .map(|mut v| {
+            let entry = v["entry"].take();
+            let op = &entry["operate"];
+            if op.is_object() {
+                serde_json::json!({ "ts": v["ts"], "goal": op["goal"], "changes": op["changes"],
+                    "report": op["finish"]["summary"], "goal_met": op["finish"]["goal_met"] })
+            } else {
+                serde_json::json!({ "ts": v["ts"], "ok": entry["ok"], "dry_run": entry["dry_run"],
+                    "events": entry["events"], "steps": entry["steps"] })
+            }
+        })
+        .collect();
+    Ok(serde_json::to_string(&recent)?.chars().take(6000).collect())
 }
 
 /// `TARGET=MIN..MAX`
@@ -1147,7 +1148,7 @@ async fn run_loop(
                     let mut outcome = agent::run(client, &evidence, limits(cli)).await?;
                     let advice = outcome.advice.take();
                     if let Some(path) = cli.journal.as_deref() {
-                        journal::append(path, &serde_json::json!({ "agent": &outcome }))?;
+                        journal::append(path, &serde_json::json!({ "agent": &outcome })).await?;
                     }
                     eprintln!(
                         "agent: {}",
@@ -1348,7 +1349,7 @@ async fn react(
         )
     };
     if let Some(path) = journal {
-        journal::append(path, &out)?;
+        journal::append(path, &out).await?;
     }
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(ok)
@@ -1775,6 +1776,7 @@ fn main() -> Result<std::process::ExitCode> {
 /// back, 3 the agent made no proposal, 4 replay found a regression.
 #[allow(clippy::too_many_lines)]
 async fn run(cli: &Cli) -> Result<u8> {
+    journal::set_replicas(cli.journal_replicas.into());
     let journal = cli.journal.as_deref();
     let code = |ok: bool, failed: u8| if ok { 0 } else { failed };
     let samples: Vec<Sample> = match &cli.source {
@@ -1903,7 +1905,7 @@ async fn run(cli: &Cli) -> Result<u8> {
             .await?;
             let out = serde_json::json!({ "investigation": &op.finish, "turns": op.turns, "tokens_used": op.tokens_used });
             if let Some(path) = cli.journal.as_deref() {
-                journal::append(path, &out)?;
+                journal::append(path, &out).await?;
             }
             println!("{}", serde_json::to_string_pretty(&out)?);
             return Ok(code(op.finish.is_some(), 3));
@@ -2005,7 +2007,7 @@ async fn run(cli: &Cli) -> Result<u8> {
                     .await?;
                     let out = serde_json::json!({ "operate": &op, "dry_run": !approve });
                     if let Some(path) = cli.journal.as_deref() {
-                        journal::append(path, &out)?;
+                        journal::append(path, &out).await?;
                     }
                     println!("{}", serde_json::to_string_pretty(&out)?);
                     let rolled_back = op.changes.iter().any(|c| c.applied.stops_changes());
@@ -2104,7 +2106,7 @@ async fn run(cli: &Cli) -> Result<u8> {
                 .await?;
                 let out = serde_json::json!({ "operate": &op, "dry_run": !approve });
                 if let Some(path) = cli.journal.as_deref() {
-                    journal::append(path, &out)?;
+                    journal::append(path, &out).await?;
                 }
                 println!("{}", serde_json::to_string_pretty(&out)?);
                 let rolled_back = op.changes.iter().any(|c| c.applied.stops_changes());
@@ -2204,7 +2206,7 @@ async fn run(cli: &Cli) -> Result<u8> {
             return Ok(code(ok, 2));
         }
         Source::Journal { path } => {
-            println!("{} entries, chain intact", journal::verify(path)?);
+            println!("{} entries, chain intact", journal::verify(path).await?);
             return Ok(0);
         }
         Source::Onboard { namespace, out } => {
@@ -2309,7 +2311,7 @@ async fn run(cli: &Cli) -> Result<u8> {
             let limits = limits(cli);
             let outcome = agent::run(&client, &evidence, limits).await?;
             if let Some(path) = journal {
-                journal::append(path, &serde_json::json!({ "agent": &outcome }))?;
+                journal::append(path, &serde_json::json!({ "agent": &outcome })).await?;
             }
             println!("{}", serde_json::to_string_pretty(&outcome)?);
             return Ok(code(outcome.proposal.is_some(), 3));
