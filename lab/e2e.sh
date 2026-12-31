@@ -14,6 +14,14 @@ kubectl -n lab port-forward deploy/prometheus 19090:9090 >/dev/null 2>&1 &
 PF=$!
 trap 'c=$?; kill $PF 2>/dev/null; [ "$c" = 0 ] || { f=$(ls -t lab/.cache/*.json lab/.cache/*.txt lab/.cache/*.jsonl 2>/dev/null | head -1); echo "e2e.sh failed (exit $c); newest output: $f" >&2; tail -c 2500 "$f" >&2; }' EXIT
 mkdir -p lab/.cache
+# lab/tail-a gets a burst every 20 minutes, the first 20 minutes after the load generator
+# starts, and the plan below must be made before it. So: build now (not after the wait),
+# start the load generator afresh, and read at minute 16. On a slow runner the build used
+# to push the plan past the burst, and the plan then left tail-a out.
+cargo build -q --release --locked
+kubectl -n lab rollout restart deploy/loadgen > /dev/null
+kubectl -n lab rollout status deploy/loadgen --timeout=180s > /dev/null
+T0=$(date +%s)
 # Count only steps in which the load generator was already running: wait until the hot
 # model is serving, then one full five-minute lookback, before the window that is read.
 n=0
@@ -22,7 +30,8 @@ until curl -sf http://127.0.0.1:19090/api/v1/query \
   n=$((n + 1)); [ "$n" -lt 120 ] || { echo "lab/hot never served a token" >&2; exit 1; }
   sleep 5
 done
-echo "traffic seen; collecting $((300 + WAIT))s of data"; sleep $((300 + WAIT))
+LEFT=$((T0 + 60 + 300 + WAIT - $(date +%s)))
+echo "traffic seen; collecting data for ${LEFT}s more"; sleep "$LEFT"
 # Onboarding check: everything the tool needs must be reachable in the lab.
 cargo run -q --release -- doctor --url http://127.0.0.1:19090 --ttft 1.0 --namespace lab
 cargo run -q --release -- --json prom --url http://127.0.0.1:19090 --hours "$(awk "BEGIN { print $WAIT / 3600 }")" --ttft 0.25 > lab/.cache/e2e.json
