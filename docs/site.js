@@ -4,6 +4,17 @@
   const root = document.documentElement, saved = localStorage.getItem("tg-theme");
   if (saved) root.dataset.theme = saved;
   const btn = document.getElementById("theme");
+  // Phone widths: the links fold into a menu under the bar.
+  const bar = document.querySelector("header.nav"), links = bar && bar.querySelector("nav");
+  if (links) {
+    const menu = document.createElement("button");
+    menu.className = "icon-btn menu"; menu.textContent = "☰";
+    menu.setAttribute("aria-label", "Menu"); menu.setAttribute("aria-expanded", "false");
+    const set = (open) => { bar.classList.toggle("open", open); menu.setAttribute("aria-expanded", open); menu.textContent = open ? "✕" : "☰"; };
+    menu.onclick = () => set(!bar.classList.contains("open"));
+    links.onclick = () => set(false);
+    bar.querySelector(".wrap").append(menu);
+  }
   if (btn) btn.onclick = () => {
     const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
     root.dataset.theme = dark ? "light" : "dark";

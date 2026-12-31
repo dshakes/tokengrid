@@ -26,8 +26,8 @@
  [
   "Providers",
   "Cheapest-first split, applied to a LiteLLM gateway or to any Gateway API HTTPRoute; requests, failures and tokens per provider from the gateway's metrics; what Anthropic and OpenAI billed, beside the estimate",
-  "lab, CI; HTTPRoute weights applied and rolled back in the lab, with no gateway behind the route; billing against a local stand-in only",
-  "Billing checked against the real provider APIs; traffic shown following HTTPRoute weights"
+  "lab, CI; HTTPRoute weights applied and rolled back in the lab; with Envoy Gateway serving the route, the GPUs answered 60%, 79% and 19% of 400 requests at weights of 60, 80 and 20; billing against a local stand-in only",
+  "Billing checked against the real provider APIs"
  ],
  [
   "Global",
@@ -50,7 +50,7 @@
  [
   "Records",
   "Hash-chained journal, on disk or replicated on NATS JetStream; OpenTelemetry traces; MCP server",
-  "lab; the replicated journal on three NATS servers with one deleted mid-run",
-  "The replicated journal with NATS credentials and TLS"
+  "lab; the replicated journal on three NATS servers with one deleted mid-run; the MCP server answered a full protocol session, and Cursor's command line connected with the documented config and listed its four tools (no model-driven call was made through Cursor)",
+  "The replicated journal with NATS credentials and TLS; the MCP server from Codex"
  ]
 ]

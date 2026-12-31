@@ -23,11 +23,12 @@ jobs:
 
   lab-e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
       - run: lab/up.sh        # kind, kubectl and helm ship on the runner image
       - run: lab/e2e.sh
+      - run: lab/gateway-traffic.sh   # real requests through Envoy Gateway follow the weights
       # The plain manifest is generated from the chart; both must be accepted by a real API server.
       - run: |
           helm lint deploy/chart

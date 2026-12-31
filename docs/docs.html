@@ -36,7 +36,8 @@ td:first-child { font-weight: 500; }
 .step > div { display: grid; gap: 8px; min-width: 0; }
 .step p { color: var(--mute); font-size: .95rem; }
 .step h3 { margin: 0; }
-@media (max-width: 900px) { .docs { grid-template-columns: 1fr; gap: 20px; } .toc { position: static; max-height: none; } .toc nav { grid-template-columns: repeat(2, 1fr); } .toc b { grid-column: 1 / -1; } }
+.toc summary { display: none; }
+@media (max-width: 900px) { .docs { grid-template-columns: 1fr; gap: 20px; padding-top: 20px; } .toc { position: static; max-height: none; } .toc summary { display: block; cursor: pointer; padding: 11px 12px; border: 1px solid var(--line); border-radius: 3px; background: var(--card); font-weight: 600; } .toc summary::after { content: "+"; float: right; color: var(--mute); } .toc details[open] summary::after { content: "−"; } .toc details nav { padding-top: 8px; } }
 </style>
 </head>
 <body>
@@ -49,7 +50,7 @@ td:first-child { font-weight: 500; }
 <div class="wrap docs">
 <aside class="toc">
   <input id="filter" type="search" placeholder="Filter the docs" aria-label="Filter the docs">
-  <nav id="toc"></nav>
+  <details id="tocbox" open><summary>Contents</summary><nav id="toc"></nav></details>
 </aside>
 
 <article id="doc">
@@ -408,6 +409,7 @@ KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAS
     <tr><td><code>lab/react.sh</code></td><td>The fast path: a sleeping provider stays asleep while the gateway is quiet and is woken when requests arrive; a flooded model gets a second replica without waiting for the cycle.</td><td>No</td></tr>
     <tr><td><code>lab/aws/</code></td><td>The real-GPU run: an EKS cluster with an A10G and a T4, real vLLM, the real DCGM exporter, an in-cluster load test, and the two measured curves. About $1.80 an hour.</td><td>No (costs money)</td></tr>
     <tr><td><code>lab/httproute.sh</code></td><td>Gateway API: moves an HTTPRoute's backend weights, then forces a change that cannot be verified and requires the rollback.</td><td>No</td></tr>
+    <tr><td><code>lab/gateway-traffic.sh</code></td><td>Traffic follows the weights: Envoy Gateway serves the HTTPRoute with two backends behind it, and the share of 400 requests each one answers must move to each split Tokengrid applies.</td><td>Yes</td></tr>
     <tr><td><code>lab/journal.sh</code></td><td>The replicated journal on three NATS servers: record, delete a server, record again, read the chain back.</td><td>No</td></tr>
     <tr><td><code>lab/moved.sh</code></td><td>The learned forecast: sleep and wake a bursty model with no season given, then stop its traffic and require that it stops being woken. Five hours.</td><td>No</td></tr>
     <tr><td><code>lab/long.sh</code></td><td>The operator agent left alone in the cluster for hours while demand is changed from outside.</td><td>No</td></tr>
@@ -441,6 +443,7 @@ KUBECONFIG=east tokengrid apply plans/east.json --namespace models --prom $P_EAS
 <script src="data/run.js"></script>
 <script src="site.js"></script>
 <script>
+if (matchMedia("(max-width: 900px)").matches) document.getElementById("tocbox").open = false;
 const toc = document.getElementById("toc"), secs = [...document.querySelectorAll("#doc > section")];
 let group = "";
 toc.innerHTML = secs.map((s) => {
