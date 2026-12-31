@@ -375,8 +375,9 @@ enum Source {
         #[arg(long, default_value = "1.0")]
         ttft: String,
     },
-    /// Guided first run: asks where things are, checks them, shows what is running
-    /// and prints the commands for your cluster. Changes nothing.
+    /// Guided first run, no flags needed: finds your Prometheus and model servers, connects,
+    /// checks what it needs, shows how much of the fleet is idle and prints the commands for
+    /// your cluster. In a terminal it then answers questions in plain words. Changes nothing.
     Start {
         #[arg(long)]
         url: Option<String>,
@@ -1486,13 +1487,56 @@ fn write_placement(placed: &place::Placement, out: Option<&std::path::Path>) -> 
     Ok(())
 }
 
-/// Guided first run. Flags answer the questions; anything missing is asked for.
-async fn start(
+/// A `kubectl port-forward` that lasts as long as this value.
+struct Forward(std::process::Child, String);
+
+impl Drop for Forward {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Reach a Service inside the cluster from here: the local URL, and the forward to keep.
+/// `kubectl` does it, so whatever signs the user in to the cluster works unchanged.
+fn forward(namespace: &str, service: &str, port: i32) -> Result<(String, Forward)> {
+    use std::io::BufRead as _;
+    let mut child = std::process::Command::new("kubectl")
+        .args(["-n", namespace, "port-forward"])
+        .arg(format!("svc/{service}"))
+        .arg(format!(":{port}"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("kubectl is needed to reach a Prometheus inside the cluster; or pass --url")?;
+    let out = child.stdout.take().context("no output from kubectl")?;
+    let forward = Forward(
+        child,
+        format!("kubectl -n {namespace} port-forward svc/{service} 9090:{port} &"),
+    );
+    let mut lines = std::io::BufReader::new(out).lines();
+    // "Forwarding from 127.0.0.1:53817 -> 9090"
+    let first = lines.next().transpose()?.unwrap_or_default();
+    let local = first
+        .split("127.0.0.1:")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .with_context(|| {
+            format!("kubectl could not forward to svc/{service} in {namespace}; pass --url")
+        })?
+        .to_owned();
+    // kubectl prints a line per connection: keep reading so it never blocks on a full pipe.
+    std::thread::spawn(move || lines.for_each(drop));
+    Ok((format!("http://127.0.0.1:{local}"), forward))
+}
+
+/// Where the Prometheus and the model servers are: what the flags say, else what the cluster
+/// shows, else what the person answers. The forward, if one was opened, lives with the result.
+async fn locate(
     url: Option<&str>,
     namespace: Option<&str>,
-    ttft: Option<&str>,
-    curves: Option<&std::path::Path>,
-) -> Result<bool> {
+) -> Result<(String, String, Option<Forward>)> {
     let ask = |question: &str, default: &str| -> Result<String> {
         eprint!("{question} [{default}]: ");
         let mut line = String::new();
@@ -1503,18 +1547,99 @@ async fn start(
             line.trim().to_owned()
         })
     };
-    let url = match url {
-        Some(u) => u.to_owned(),
-        None => ask("Prometheus URL", "http://127.0.0.1:9090")?,
+    let found = if url.is_some() && namespace.is_some() {
+        None
+    } else {
+        k8s::discover().await.ok()
     };
-    let namespace = match namespace {
-        Some(n) => n.to_owned(),
-        None => ask("Namespace your model servers run in (blank to skip)", "")?,
+    let mut kept = None;
+    let url = match (url, found.as_ref().and_then(|f| f.prometheus.first())) {
+        (Some(u), _) => u.to_owned(),
+        (None, Some((ns, service, port))) => {
+            let (local, forward) = forward(ns, service, *port)?;
+            println!(
+                "Found Prometheus: service {service} in namespace {ns}. Connected at {local}."
+            );
+            let others = found.as_ref().map_or(0, |f| f.prometheus.len() - 1);
+            if others > 0 {
+                println!("  ({others} more looked like a Prometheus; choose one with --url)");
+            }
+            kept = Some(forward);
+            local
+        }
+        (None, None) => ask("Prometheus URL", "http://127.0.0.1:9090")?,
     };
-    let ttft = match ttft {
-        Some(t) => t.to_owned(),
-        None => ask("First-token target in seconds", "1.0")?,
+    let namespace = match (
+        namespace,
+        found.as_ref().and_then(|f| f.model_namespaces.first()),
+    ) {
+        (Some(n), _) => n.to_owned(),
+        (None, Some((ns, n))) => {
+            println!("Found {n} model server(s) in namespace {ns}.");
+            ns.clone()
+        }
+        (None, None) => ask("Namespace your model servers run in (blank to skip)", "")?,
     };
+    Ok((url, namespace, kept))
+}
+
+/// After a first run a person can simply talk to it. Read-only: `ask` has no tool that writes.
+async fn converse(
+    cli: &Cli,
+    samples: &[Sample],
+    known: &[curve::Curve],
+    url: &str,
+    namespace: &str,
+) -> Result<()> {
+    let Ok(client) = claude() else {
+        println!(
+            "\n4. To ask it questions in plain words: `ant auth login` (or set ANTHROPIC_API_KEY), then run start again."
+        );
+        return Ok(());
+    };
+    println!("\n4. Ask it anything. It can read, not change. An empty line leaves.\n");
+    let evidence = agent::Evidence {
+        samples,
+        curves: known,
+        light: cli.light,
+        forecast: forecast(cli),
+    };
+    // The model knows the fleet from its tools; the command forms it has to be told.
+    let forms = format!(
+        "Command forms, to quote exactly with the model and GPU type filled in:\n\
+         measure a model: tokengrid curve <sweep dir> --model <model> --gpu-type <gpu type> > curves/<name>.json (lab/sweep.sh runs the load test that makes the sweep dir)\n\
+         where the hours go: tokengrid prom --url {url} --hours 24\n\
+         propose replicas: tokengrid --advise curves/ prom --url {url} --hours 24 > advice.json\n\
+         show the plan without changing anything: tokengrid apply advice.json --namespace {namespace} --prom {url}"
+    );
+    let mut question = format!(
+        "This is the engineer's first run. In at most six short lines: where the reserved GPU-hours are going, the single most useful first action, and the command for it. Never suggest --approve.\n\n{forms}"
+    );
+    loop {
+        match agent::ask(&client, &evidence, &question, limits(cli)).await {
+            Ok(answer) => println!("{}\n", answer.text.trim()),
+            Err(e) => println!("(no answer: {e:#})\n"),
+        }
+        eprint!("you> ");
+        question.clear();
+        std::io::stdin().read_line(&mut question)?;
+        if question.trim().is_empty() {
+            return Ok(());
+        }
+    }
+}
+
+/// Guided first run. It finds the Prometheus and the model servers itself; flags override
+/// what it finds, and it asks only for what it could not find.
+async fn start(
+    url: Option<&str>,
+    namespace: Option<&str>,
+    ttft: Option<&str>,
+    cli: &Cli,
+) -> Result<bool> {
+    let curves = cli.curves.as_deref();
+    let (url, namespace, kept) = locate(url, namespace).await?;
+    let ttft = ttft.unwrap_or("1.0").to_owned();
     println!("\n1. Checking what Tokengrid needs\n");
     if !doctor(
         &url,
@@ -1542,9 +1667,30 @@ async fn start(
             c.model, c.gpu_type, c.current
         );
     }
+    let report = analyse(&samples, cli.light);
+    if report.gpu_hours > 0.0 {
+        let working = report.hours.get(&Bucket::Working).copied().unwrap_or(0.0);
+        println!(
+            "\n  {:.0}% of the {:.1} reserved GPU-hours in the last hour did no work.",
+            100.0 * (1.0 - working / report.gpu_hours),
+            report.gpu_hours
+        );
+    }
     let dir = curves.map_or("curves".to_owned(), |c| c.display().to_string());
-    println!("\n3. Your commands, in order\n");
-    println!("  # where the GPU-hours go\n  tokengrid prom --url {url} --hours 24 --ttft {ttft}\n");
+    // A connection this run opened closes with it: the commands name one that lasts.
+    let shown = if let Some(forward) = &kept {
+        println!(
+            "\n3. Your commands, in order\n\n  # reach Prometheus from here\n  {}\n",
+            forward.1
+        );
+        "http://127.0.0.1:9090"
+    } else {
+        println!("\n3. Your commands, in order\n");
+        url.as_str()
+    };
+    println!(
+        "  # where the GPU-hours go\n  tokengrid prom --url {shown} --hours 24 --ttft {ttft}\n"
+    );
     for c in advice
         .changes
         .iter()
@@ -1557,14 +1703,17 @@ async fn start(
         );
     }
     println!(
-        "  # proposed replica counts, then check them against a longer window\n  tokengrid --advise {dir} prom --url {url} --hours 24 --ttft {ttft} > advice.json\n  tokengrid --replay advice.json prom --url {url} --hours 168 --ttft {ttft}\n"
+        "  # proposed replica counts, then check them against a longer window\n  tokengrid --advise {dir} prom --url {shown} --hours 24 --ttft {ttft} > advice.json\n  tokengrid --replay advice.json prom --url {shown} --hours 168 --ttft {ttft}\n"
     );
     if namespace.is_empty() {
         println!("  # to apply, run start again with --namespace");
     } else {
         println!(
-            "  # the plan, then the same with --approve to apply it\n  tokengrid apply advice.json --namespace {namespace} --prom {url} --ttft {ttft} --journal journal.jsonl\n\n  # or let it run: propose every five minutes, apply with --approve\n  tokengrid --curves {dir} --forecast-mins 30 --journal journal.jsonl run --namespace {namespace} --prom {url} --ttft {ttft}"
+            "  # the plan, then the same with --approve to apply it\n  tokengrid apply advice.json --namespace {namespace} --prom {shown} --ttft {ttft} --journal journal.jsonl\n\n  # or let it run: propose every five minutes, apply with --approve\n  tokengrid --curves {dir} --forecast-mins 30 --journal journal.jsonl run --namespace {namespace} --prom {shown} --ttft {ttft}"
         );
+    }
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        converse(cli, &samples, &known, shown, &namespace).await?;
     }
     Ok(true)
 }
@@ -2224,13 +2373,7 @@ async fn run(cli: &Cli) -> Result<u8> {
             namespace,
             ttft,
         } => {
-            let ok = start(
-                url.as_deref(),
-                namespace.as_deref(),
-                ttft.as_deref(),
-                cli.curves.as_deref(),
-            )
-            .await?;
+            let ok = start(url.as_deref(), namespace.as_deref(), ttft.as_deref(), cli).await?;
             return Ok(code(ok, 1));
         }
         Source::Route {

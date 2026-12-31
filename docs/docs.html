@@ -63,11 +63,14 @@ td:first-child { font-weight: 500; }
   <p>Each step gives a result by itself and none of the first three changes anything. Stop wherever it stops being useful.</p>
   <div class="steps">
     <div class="step"><div>
-      <h3>See where your GPU-hours go (read-only, two minutes)</h3>
-      <p>Needs a Rust toolchain and a Prometheus that scrapes the NVIDIA DCGM exporter and vLLM. <code>doctor</code> says exactly what is missing.</p>
+      <h3>Say start (read-only, two minutes)</h3>
+      <p>No flags and no config. Needs <code>kubectl</code> pointing at your cluster, a Prometheus in it that scrapes the NVIDIA DCGM exporter and vLLM, and a Rust toolchain. <code>start</code> finds the Prometheus and the model servers, connects itself, says exactly what is missing, shows how much of the fleet is idle and then answers questions. Or paste the prompt below into your coding agent and let it do this step.</p>
       <div class="codebox"><pre>cargo install --git https://github.com/dshakes/tokengrid tokengrid
-tokengrid doctor --url http://prometheus:9090 --namespace &lt;your models&gt;
-tokengrid prom   --url http://prometheus:9090 --hours 24</pre></div>
+tokengrid start</pre></div>
+      <div class="codebox"><pre>Install Tokengrid (cargo install --git https://github.com/dshakes/tokengrid tokengrid) and run
+`tokengrid start` against my current kubectl context. It is read-only. If a check fails, fix what it
+names and run it again; show me any change to the cluster before you make it. Never pass --approve.
+Finish by telling me what share of my GPU-hours is idle and the first command you would run.</pre></div>
       <p>More: <a href="#install">Install</a>, <a href="#commands">Commands</a>.</p>
     </div></div>
     <div class="step"><div>
@@ -75,8 +78,7 @@ tokengrid prom   --url http://prometheus:9090 --hours 24</pre></div>
       <p>A kind cluster with simulated GPUs, the llm-d router, Kueue, a LiteLLM gateway and Prometheus. Needs Docker, kind, kubectl, helm and uv.</p>
       <div class="codebox"><pre>git clone https://github.com/dshakes/tokengrid && cd tokengrid
 lab/up.sh
-kubectl -n lab port-forward deploy/prometheus 19090:9090 &
-cargo run --release -- start --url http://127.0.0.1:19090 --namespace lab</pre></div>
+KUBECONFIG=lab/.kubeconfig cargo run --release -- start</pre></div>
       <p>More: <a href="#quickstart">Quick start</a>, <a href="#lab">what each lab script proves</a>.</p>
     </div></div>
     <div class="step"><div>
@@ -130,8 +132,8 @@ tokengrid --version</pre></div>
 lab/up.sh
 kubectl -n lab port-forward deploy/prometheus 19090:9090 &
 alias tg="cargo run --release --"; P=http://127.0.0.1:19090</pre></div></li>
-    <li><b>Let it tell you what to run.</b> <code>start</code> checks what it needs, lists what is running and prints your next commands with your values filled in.
-      <div class="codebox"><pre>tg start --url $P --namespace lab</pre></div></li>
+    <li><b>Say start.</b> With no flags it finds the lab's Prometheus and model servers itself, connects, checks what it needs, shows the idle share and prints your next commands. In a terminal with Claude API credentials it then answers questions.
+      <div class="codebox"><pre>KUBECONFIG=lab/.kubeconfig tg start</pre></div></li>
     <li><b>See where the GPU-hours go.</b>
       <div class="codebox"><pre>tg prom --url $P --hours 1</pre></div></li>
     <li><b>Give the agent a goal.</b> Without <code>--approve</code> it plans and reports, and changes nothing.
@@ -200,7 +202,7 @@ tg operate "Free as many GPUs for batch work as is safe." --namespace lab --prom
     <tr><th>You want to</th><th>Command</th><th>Writes?</th></tr>
     <tr><td>Check what Tokengrid needs</td><td><code>doctor --url $P --namespace &lt;ns&gt;</code></td><td>No</td></tr>
     <tr><td>Write the scrape config you are missing</td><td><code>onboard --namespace &lt;ns&gt; --out fixes/</code></td><td>Files only; applies nothing</td></tr>
-    <tr><td>A guided first run</td><td><code>start --url $P --namespace &lt;ns&gt;</code></td><td>No</td></tr>
+    <tr><td>A first run with nothing to fill in: finds Prometheus and the model servers, connects, checks, shows the idle share, then answers questions</td><td><code>start</code> (<code>--url</code> and <code>--namespace</code> override what it finds)</td><td>No</td></tr>
     <tr><td>See where GPU-hours go</td><td><code>prom --url $P --hours 24</code></td><td>No</td></tr>
     <tr><td>Fit a capacity curve</td><td><code>curve &lt;report dir&gt; --model &lt;m&gt; --gpu-type &lt;t&gt;</code></td><td>No</td></tr>
     <tr><td>Get a plan</td><td><code>--advise curves/ prom --url $P</code></td><td>No</td></tr>

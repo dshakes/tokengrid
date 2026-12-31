@@ -3,61 +3,118 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tokengrid: the decision plane for LLM inference</title>
-<meta name="description" content="Tokengrid is an open-source decision plane for LLM inference. It measures your GPU fleet, decides what runs where, and drives llm-d, Kueue, Dynamo, HPA/KEDA and your gateway. It owns no request path; every write is verified, reversible and journaled.">
-<meta property="og:title" content="Tokengrid: the decision plane for LLM inference">
-<meta property="og:description" content="Open source. Owns no request path. Every write verified, reversible and journaled.">
+<title>Tokengrid: stop paying for idle GPUs</title>
+<meta name="description" content="Your gateway, router, autoscaler, model servers and batch queue each decide alone. Tokengrid is the open-source decision plane above them: it measures the fleet, makes one plan, and writes it into the systems you already run. It owns no request path; every write is verified, reversible and journaled.">
+<meta property="og:title" content="Tokengrid: stop paying for idle GPUs">
+<meta property="og:description" content="The open-source decision plane for LLM inference. Owns no request path. Every write verified, reversible and journaled.">
 <meta property="og:image" content="https://dshakes.github.io/tokengrid/assets/social.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="site.css">
 <style>
-/* Hero */
-.hero { padding: clamp(36px, 6vw, 84px) 0 clamp(40px, 5vw, 64px); }
-.hero .duo { align-items: center; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-@media (max-width: 900px) { .hero .duo { grid-template-columns: minmax(0, 1fr); } }
-.hero .say { display: grid; gap: 22px; }
-.cta { display: flex; flex-wrap: wrap; gap: 10px; }
-.facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--r); margin-top: clamp(28px, 4vw, 48px); background: var(--card); }
-.facts div { padding: 18px 20px; display: grid; gap: 8px; align-content: start; border-right: 1px solid var(--line); }
-.facts div:last-child { border-right: 0; }
-.facts b { font: 620 clamp(1.7rem, 3vw, 2.5rem)/1 var(--display); letter-spacing: -.04em; }
-.facts div:first-child b { color: var(--accent); }
-.facts span { font: 400 .76rem/1.4 var(--mono); color: var(--mute); }
-@media (max-width: 760px) { .facts { grid-template-columns: 1fr 1fr; } .facts div:nth-child(2) { border-right: 0; } .facts div:nth-child(-n+2) { border-bottom: 1px solid var(--line); } }
 
-/* The board: the recorded run, steppable. */
-.board { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); overflow: hidden; }
+/* Home page. Layout idea: one story top to bottom (the gap, the plan, the proof, the receipts),
+   each chapter opening with a large line and one thing to operate. */
+section { padding: clamp(64px, 9vw, 128px) 0; }
+section + section { border-top: 0; }
+.head { max-width: 900px; gap: 18px; }
+.head.mid { margin-inline: auto; text-align: center; justify-items: center; }
+.kicker { font: 500 .8rem/1 var(--mono); color: var(--mute); letter-spacing: .02em; }
+.kicker b { color: var(--accent2); font-weight: 500; }
+
+/* Hero */
+.hero { padding: clamp(40px, 7vw, 96px) 0 clamp(40px, 5vw, 72px); position: relative; overflow: hidden; }
+.hero::before { content: ""; position: absolute; inset: -20% -10% auto; height: 620px; pointer-events: none;
+  background: radial-gradient(520px 300px at 22% 30%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 70%), radial-gradient(480px 280px at 70% 10%, color-mix(in srgb, var(--accent2) 20%, transparent), transparent 70%); filter: blur(20px); opacity: .9; }
+.hero .wrap { position: relative; }
+.hero .say { display: grid; gap: 26px; max-width: 980px; }
+.hero .lede { max-width: 66ch; }
+.pill { display: inline-flex; align-items: center; gap: 10px; justify-self: start; padding: 7px 14px 7px 8px; border-radius: 999px; border: 1px solid var(--line); background: color-mix(in srgb, var(--card) 70%, transparent); backdrop-filter: blur(8px); font: 500 .8rem/1 var(--mono); color: var(--mute); text-decoration: none; }
+.pill b { background: var(--grad); color: var(--on-accent); padding: 4px 8px; border-radius: 999px; font-weight: 600; }
+.cta { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+.facts div { padding: 20px 22px; display: grid; gap: 8px; align-content: start; border: 1px solid var(--line); border-radius: var(--r); background: color-mix(in srgb, var(--card) 80%, transparent); }
+.facts b { font: 600 clamp(1.7rem, 3vw, 2.6rem)/1 var(--display); letter-spacing: -.045em; }
+.facts div:first-child b { background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.facts span { font: 400 .78rem/1.45 var(--mono); color: var(--mute); }
+@media (max-width: 760px) { .facts { grid-template-columns: 1fr 1fr; } }
+
+/* The console: the recorded run, playing. */
+.console { margin-top: clamp(36px, 5vw, 64px); border-radius: 18px; padding: 1px; background: linear-gradient(140deg, color-mix(in srgb, var(--accent) 70%, var(--line)), var(--line) 35%, var(--line) 65%, color-mix(in srgb, var(--accent2) 60%, var(--line))); box-shadow: 0 40px 120px -40px var(--glow), 0 30px 80px -50px #000; }
+.console > .in { border-radius: 17px; background: var(--card); overflow: hidden; }
+.prompt { display: flex; align-items: center; gap: 14px; padding: 16px 20px; border-bottom: 1px solid var(--line); background: var(--raise); font: 500 .95rem/1.4 var(--mono); min-width: 0; }
+.prompt i { display: flex; gap: 6px; flex: none; } .prompt i b { width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
+.prompt .cmd { color: var(--mute); flex: none; } .prompt .cmd b { color: var(--accent2); font-weight: 500; }
+.prompt .goal { color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prompt .goal::before { content: "\201C"; color: var(--mute); } .prompt .goal::after { content: "\201D"; color: var(--mute); }
+.prompt .live { margin-left: auto; flex: none; font-size: .72rem; color: var(--mute); display: flex; align-items: center; gap: 7px; }
+.prompt .live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+@media (max-width: 720px) { .prompt .cmd, .prompt .live { display: none; } .prompt .goal { white-space: normal; } }
+.board { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); border: 0; box-shadow: none; background: none; border-radius: 0; }
 .board > div { padding: clamp(16px, 2.4vw, 26px); min-width: 0; }
-.board .log { border-right: 1px solid var(--line); display: grid; grid-template-rows: auto 1fr auto; gap: 14px; }
-.goal { font: 600 1.04rem/1.4 var(--display); letter-spacing: -.01em; }
-.goal small { display: block; font: 500 .7rem/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--accent); margin-bottom: 8px; }
-.beats { list-style: none; margin: 0; padding: 0; height: 330px; overflow-y: auto; display: grid; align-content: start; gap: 2px; scrollbar-width: thin; }
-.beats li { display: grid; grid-template-columns: 26px 1fr; gap: 10px; padding: 8px 10px; border-left: 2px solid transparent; font-size: .88rem; line-height: 1.4; color: var(--mute); cursor: pointer; }
-.beats li.on { border-left-color: var(--accent); color: var(--ink); background: color-mix(in srgb, var(--accent) 6%, transparent); }
-.beats li.later { opacity: .38; }
-.beats li > b { font: 500 .7rem/1.7 var(--mono); color: var(--mute); }
-.beats .tool { font: 500 .8rem/1.4 var(--mono); }
-.beats .tool em { font-style: normal; color: var(--mute); }
-.beats .change { font: 600 .84rem/1.4 var(--mono); color: var(--ink); }
-.beats .change span { color: var(--ok); }
-.beats .change span.bad { color: var(--coral); }
+.board .log { border-right: 1px solid var(--line); display: grid; grid-template-rows: 1fr auto; gap: 14px; }
+.beats { list-style: none; margin: 0; padding: 0; height: 340px; overflow-y: auto; display: grid; align-content: start; gap: 2px; scrollbar-width: thin; }
+.beats li { display: grid; grid-template-columns: 26px 1fr; gap: 10px; padding: 9px 12px; border-radius: 8px; font-size: .9rem; line-height: 1.45; color: var(--mute); cursor: pointer; }
+.beats li.on { color: var(--ink); background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 2px 0 0 var(--accent2); }
+.beats li.later { opacity: .3; }
+.beats li > b { font: 500 .7rem/1.8 var(--mono); color: var(--mute); }
+.beats .tool { font: 500 .8rem/1.5 var(--mono); } .beats .tool em { font-style: normal; color: var(--mute); }
+.beats .change { font: 600 .86rem/1.5 var(--mono); color: var(--ink); }
+.beats .change span { color: var(--ok); } .beats .change span.bad { color: var(--coral); }
 .controls { display: flex; align-items: center; gap: 6px; }
 .controls input[type=range] { flex: 1; accent-color: var(--accent); min-width: 60px; }
-.controls button { height: 32px; min-width: 34px; padding: 0 12px; border-radius: 3px; border: 1px solid var(--line); background: var(--card); color: var(--ink); font: 600 .78rem/1 var(--mono); cursor: pointer; }
+.controls button { height: 34px; min-width: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--ink); font: 600 .78rem/1 var(--mono); cursor: pointer; }
 .controls button.play { background: var(--ink); color: var(--paper); border-color: var(--ink); }
 .fleet { display: grid; gap: 16px; align-content: start; }
-.rack { display: grid; grid-template-columns: 64px repeat(4, minmax(0, 1fr)); gap: 8px; align-items: center; }
+.rack { display: grid; grid-template-columns: 58px repeat(4, minmax(0, 1fr)); gap: 10px; align-items: center; }
 .rack > span { font: 500 .72rem/1.3 var(--mono); color: var(--mute); }
-.meters { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line); border-radius: var(--r); }
-.meter { padding: 12px 14px; display: grid; gap: 4px; align-content: start; border-right: 1px solid var(--line); }
-.meter:last-child { border-right: 0; }
-.meter b { font: 620 1.45rem/1 var(--display); letter-spacing: -.03em; }
-.meter span { font: 400 .7rem/1.3 var(--mono); color: var(--mute); }
-.bar { height: 4px; background: var(--idle); overflow: hidden; }
-.bar i { display: block; height: 100%; background: var(--ok); transition: width .5s; }
-.verdict { font-size: .88rem; color: var(--mute); border-top: 1px solid var(--line); padding-top: 14px; }
-.verdict b { color: var(--ink); }
-.note { font: 400 .74rem/1.5 var(--mono); color: var(--mute); margin-top: 12px; }
+.gpu.serving { background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 85%, #fff), var(--accent)); border-color: transparent; color: #fff; }
+.gpu.serving small { color: #fff; }
+.legend i.serving { background: var(--accent); border-color: var(--accent); }
+.meters { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.meter { padding: 14px; display: grid; gap: 5px; align-content: start; border: 1px solid var(--line); border-radius: 10px; background: var(--raise); }
+.meter b { font: 600 1.5rem/1 var(--display); letter-spacing: -.035em; }
+.meter span { font: 400 .7rem/1.35 var(--mono); color: var(--mute); }
+.bar { height: 4px; border-radius: 2px; background: var(--idle); overflow: hidden; } .bar i { display: block; height: 100%; background: var(--ok); transition: width .5s; }
+.verdict { font-size: .9rem; color: var(--mute); border-top: 1px solid var(--line); padding-top: 14px; } .verdict b { color: var(--ink); }
+.note { font: 400 .74rem/1.5 var(--mono); color: var(--mute); margin-top: 14px; }
 @media (max-width: 900px) { .board { grid-template-columns: minmax(0, 1fr); } .board .log { border-right: 0; border-bottom: 1px solid var(--line); } .beats { height: 250px; } }
+
+/* The stack: five systems, three states. */
+.stk { display: grid; gap: 0; margin-top: 26px; }
+.stk .plane { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px 28px; align-items: center; padding: 22px 26px; border-radius: 16px; border: 1px dashed var(--line); background: transparent; transition: background .4s, border-color .4s, box-shadow .4s, opacity .4s; min-height: 116px; }
+.stk .plane b { font: 600 1.25rem/1.2 var(--display); letter-spacing: -.02em; display: block; margin-bottom: 6px; }
+.stk .plane p { color: var(--mute); font-size: .96rem; max-width: 74ch; }
+.stk .plane ol { list-style: none; display: flex; gap: 6px; margin: 0; padding: 0; opacity: 0; transition: opacity .4s; }
+.stk .plane li { padding: 9px 14px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 50%, var(--line)); font: 600 .82rem/1 var(--display); background: var(--card); }
+.stk .plane li + li::before { content: "\2192"; margin: 0 8px 0 -14px; color: var(--mute); position: relative; left: -6px; }
+.stk[data-state=today] .plane b { color: var(--coral); }
+.stk[data-state=with] .plane { border: 1px solid color-mix(in srgb, var(--accent) 70%, var(--line)); background: linear-gradient(100deg, color-mix(in srgb, var(--accent) 16%, var(--card)), color-mix(in srgb, var(--accent2) 10%, var(--card))); box-shadow: 0 0 60px -10px var(--glow); }
+.stk[data-state=with] .plane b { font-family: var(--mono); background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.stk[data-state=with] .plane ol { opacity: 1; }
+.stk[data-state=off] .plane { opacity: .55; border-style: solid; }
+.stk[data-state=off] .plane b { font-family: var(--mono); }
+.pilots { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.pilot { position: relative; margin-top: 46px; padding: 18px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); display: grid; gap: 14px; align-content: start; transition: border-color .4s; }
+.pilot header { display: grid; gap: 4px; } .pilot header b { font: 600 1.05rem/1.2 var(--display); letter-spacing: -.015em; } .pilot header span { font: 400 .76rem/1 var(--mono); color: var(--mute); }
+.pilot p { font-size: .9rem; line-height: 1.4; color: var(--ink); }
+.pilot small { display: block; font: 500 .66rem/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--mute); margin-bottom: 6px; }
+.pilot p[class^="s-"] { display: none; padding-top: 14px; border-top: 1px solid var(--line); }
+.stk[data-state=today] .s-today, .stk[data-state=with] .s-with, .stk[data-state=off] .s-off { display: block; }
+.s-today small { color: var(--coral); } .s-with small { color: var(--accent2); }
+.stk[data-state=with] .pilot { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.wire { position: absolute; left: 50%; top: -46px; width: 2px; height: 46px; margin-left: -1px; background: repeating-linear-gradient(var(--line) 0 3px, transparent 3px 8px); overflow: hidden; }
+.stk[data-state=with] .wire { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+.stk[data-state=with] .wire::after { content: ""; position: absolute; left: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent2); box-shadow: 0 0 10px var(--accent2); animation: drop 2.2s linear infinite; }
+.pilot:nth-child(2) .wire::after { animation-delay: -.5s; } .pilot:nth-child(3) .wire::after { animation-delay: -1.1s; } .pilot:nth-child(4) .wire::after { animation-delay: -.3s; } .pilot:nth-child(5) .wire::after { animation-delay: -1.6s; }
+@keyframes drop { from { top: -8px; } to { top: 46px; } }
+.rail { margin-top: 14px; display: grid; grid-template-columns: auto minmax(40px, 1fr) auto; gap: 14px; align-items: center; font: 500 .76rem/1 var(--mono); color: var(--mute); }
+.rail i { height: 2px; background: var(--line); position: relative; overflow: hidden; border-radius: 2px; }
+.rail i::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, var(--serve) 0 10px, transparent 10px 90px); animation: run 3s linear infinite; }
+@keyframes run { from { transform: translateX(-90px); } to { transform: translateX(0); } }
+@media (max-width: 980px) { .pilots { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pilot { margin-top: 14px; } .wire { display: none; } .stk .plane { grid-template-columns: minmax(0, 1fr); margin-bottom: 0; } .stk .plane ol { flex-wrap: wrap; } }
+@media (max-width: 520px) { .pilots { grid-template-columns: minmax(0, 1fr); } }
+.proofline { margin-top: clamp(32px, 5vw, 56px); }
+.bigpct { font: 600 clamp(3.4rem, 9vw, 7rem)/.9 var(--display); letter-spacing: -.06em; background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
 
 /* Observe: where the hours went */
 .stack { display: flex; height: 64px; border-radius: 4px; overflow: hidden; gap: 2px; }
@@ -124,87 +181,90 @@
 <header class="nav"><div class="wrap">
   <a class="brand" href="./"><i aria-hidden="true"><b></b><b></b><b class="s"></b><b></b><b class="s"></b><b class="b"></b><b class="s"></b><b class="s"></b><b class="c"></b></i>tokengrid</a>
   <nav>
-    <a class="opt" href="#how">How it works</a><a class="opt" href="#gate">Safety</a><a class="opt" href="#features">Features</a><a class="opt" href="#real">Status</a><a class="opt2" href="architecture.html">Architecture</a><a href="docs.html">Docs</a><a class="opt2" href="https://github.com/dshakes/tokengrid">GitHub</a>
+    <a class="opt" href="#gap">Why</a><a class="opt" href="#how">How</a><a class="opt" href="#gate">Safety</a><a class="opt" href="#features">Proof</a><a class="opt2" href="architecture.html">Architecture</a><a href="docs.html">Docs</a><a class="opt2" href="https://github.com/dshakes/tokengrid">GitHub</a>
   </nav>
   <button class="icon-btn" id="theme" aria-label="Switch between light and dark">◐</button>
   <a class="btn small" href="#start">Start</a>
 </div></header>
 
 <main>
-<section class="hero gridbg"><div class="wrap">
-  <div class="duo">
-    <div class="say">
-      <p class="eyebrow">Open source · Apache-2.0 · Rust</p>
-      <h1>The decision plane for LLM inference.</h1>
-      <p class="lede">Tokengrid measures your GPU fleet, decides what runs where, and drives llm-d, Kueue, Dynamo, HPA and KEDA, and your gateway to do it. <b>It owns no request path.</b> Every write is verified, reversible and journaled. Agents act only through a gate.</p>
-      <div class="cta"><a class="btn" href="#start">Start in five minutes</a><a class="btn ghost" href="docs.html">Docs</a><a class="btn ghost" href="https://github.com/dshakes/tokengrid">GitHub</a></div>
-    </div>
-    <div class="dgwrap" id="d-paths"></div>
+<section class="hero"><div class="wrap">
+  <div class="say">
+    <a class="pill" href="https://github.com/dshakes/tokengrid/releases"><b>v0.0.2</b>Open source · Apache-2.0 · one Rust binary</a>
+    <h1>Stop paying for<br><em>idle GPUs.</em></h1>
+    <p class="lede">Tokengrid finds the GPU-hours your inference fleet reserves and never uses, then gets them back. It sleeps idle models, trims spare replicas and hands the freed GPUs to batch. <b>Every change is checked against your latency target and undone if it misses.</b> Open source. Never in the request path.</p>
+    <div class="cta"><a class="btn cta" href="#start">See your idle GPUs in two minutes</a><a class="btn ghost" href="https://github.com/dshakes/tokengrid">Star on GitHub</a></div>
   </div>
+
+  <div class="console" aria-label="A recorded run of the operator agent, playing step by step"><div class="in">
+    <div class="prompt"><i aria-hidden="true"><b></b><b></b><b></b></i><span class="cmd"><b>tokengrid</b> operate</span><span class="goal" id="goal"></span><span class="live">recorded run</span></div>
+    <div class="board">
+      <div class="log">
+        <ol class="beats" id="beats"></ol>
+        <div class="controls">
+          <button id="prev" aria-label="Previous step">←</button>
+          <button id="play" class="play">Replay</button>
+          <button id="next" aria-label="Next step">→</button>
+          <input type="range" id="scrub" min="0" value="0" aria-label="Step through the run">
+        </div>
+      </div>
+      <div class="fleet">
+        <div class="legend"><span><i class="serving"></i>serving</span><span><i class="batch"></i>batch</span><span><i></i>idle</span><span><i class="asleep"></i>asleep</span><span><i class="acc"></i>just changed</span></div>
+        <div class="rack" id="rack-a"><span>A100<br>× 4</span></div>
+        <div class="rack" id="rack-l"><span>L40S<br>× 4</span></div>
+        <div class="meters">
+          <div class="meter"><b class="num" id="m-p95">–</b><span>p95 first token, target 1.0 s</span><div class="bar"><i id="m-p95bar" style="width:0"></i></div></div>
+          <div class="meter"><b class="num" id="m-batch">0</b><span>A100s given to batch</span></div>
+          <div class="meter"><b class="num" id="m-chg">0</b><span>changes, all verified</span></div>
+        </div>
+        <p class="verdict" id="verdict"></p>
+      </div>
+    </div>
+  </div></div>
   <div class="facts" id="hero-facts"></div>
   <p class="note" id="rec"></p>
 </div></section>
 
+<section id="gap"><div class="wrap">
+  <div class="head">
+    <p class="eyebrow">The gap</p>
+    <h2>Five systems run your inference. <em>None of them sees the whole fleet.</em></h2>
+    <p class="lede">Each one does its own job well and cannot see the others. So GPUs sit reserved and idle while every dashboard is green. Switch between the three states.</p>
+  </div>
+  <div class="seg" id="stk-seg" role="group" aria-label="State of the stack"><button data-k="today">Today</button><button data-k="with">With Tokengrid</button><button data-k="off">Pull the plug</button></div>
+  <div class="stk" id="stk" aria-live="polite"></div>
+
+  <div class="duo proofline" style="align-items:center">
+    <div class="head" style="margin:0">
+      <p class="bigpct num" id="idle-pct"></p>
+      <h3 style="font-size:1.5rem;letter-spacing:-.025em">of reserved GPU-hours did no work in our lab. Every one of the five systems was healthy.</h3>
+      <p class="lede">One read-only command sorts your own reserved hours the same way. Pick a slice.</p>
+      <div class="codebox"><pre><span class="c"># where the GPU-hours go</span>
+tokengrid prom --url $PROM --hours 24</pre></div>
+    </div>
+    <div class="card" style="padding:24px">
+      <p class="eyebrow" id="waste-title" style="margin-bottom:16px"></p>
+      <div class="stack" id="stack"></div>
+      <div class="keys" id="keys"></div>
+      <p class="cap" style="margin-top:16px">Lab cluster, simulated GPUs, traffic we generated. The split in your fleet will differ; the command is the same.</p>
+    </div>
+  </div>
+</div></section>
+
 <section id="how"><div class="wrap">
   <div class="head">
-    <p class="eyebrow">How it works</p>
-    <h2>One loop, four stages. Your systems do the serving.</h2>
-    <p class="lede">Pick a stage: what it reads, what it writes, what guards it, and what a recorded run showed.</p>
+    <p class="eyebrow">How it decides</p>
+    <h2>It measures first. <em>Then it decides.</em></h2>
+    <p class="lede">Tokengrid never resizes a model on a guess. It load-tests each model on each GPU type, plans from what it measured, replays the plan against real traffic, and only then writes one change at a time. Pick a stage.</p>
   </div>
   <div id="d-loop"></div>
-</div></section>
-
-<section id="waste"><div class="wrap duo" style="align-items:center">
-  <div class="head" style="margin:0">
-    <p class="eyebrow">Observe</p>
-    <h2>Where the reserved hours went.</h2>
-    <p class="lede">One read-only command against your Prometheus. Pick a slice.</p>
-    <div class="codebox"><pre><span class="c"># where the GPU-hours go</span>
-tokengrid prom --url $PROM --hours 24</pre></div>
-  </div>
-  <div class="card" style="padding:24px">
-    <p class="eyebrow" id="waste-title" style="margin-bottom:16px"></p>
-    <div class="stack" id="stack"></div>
-    <div class="keys" id="keys"></div>
-  </div>
-</div></section>
-
-<section id="run"><div class="wrap">
-  <div class="head">
-    <p class="eyebrow">A recorded run</p>
-    <h2>Give it a goal. Step through what it did.</h2>
-    <p class="lede">The operator agent was given one sentence. Each line is its own words and tool calls; the fleet on the right is the cluster at that step.</p>
-  </div>
-  <div class="board" aria-label="A recorded run of the operator agent, step by step">
-    <div class="log">
-      <p class="goal"><small>The goal it was given</small><span id="goal"></span></p>
-      <ol class="beats" id="beats"></ol>
-      <div class="controls">
-        <button id="prev" aria-label="Previous step">←</button>
-        <button id="play" class="play">Replay</button>
-        <button id="next" aria-label="Next step">→</button>
-        <input type="range" id="scrub" min="0" value="0" aria-label="Step through the run">
-      </div>
-    </div>
-    <div class="fleet">
-      <div class="legend"><span><i class="serving"></i>serving</span><span><i class="batch"></i>batch</span><span><i></i>idle</span><span><i class="asleep"></i>asleep</span><span><i class="acc"></i>just changed</span></div>
-      <div class="rack" id="rack-a"><span>A100<br>× 4</span></div>
-      <div class="rack" id="rack-l"><span>L40S<br>× 4</span></div>
-      <div class="meters">
-        <div class="meter"><b class="num" id="m-p95">–</b><span>p95 first token, target 1.0 s</span><div class="bar"><i id="m-p95bar" style="width:0"></i></div></div>
-        <div class="meter"><b class="num" id="m-batch">0</b><span>A100s given to batch</span></div>
-        <div class="meter"><b class="num" id="m-chg">0</b><span>changes, all verified</span></div>
-      </div>
-      <p class="verdict" id="verdict"></p>
-    </div>
-  </div>
 </div></section>
 
 <section id="gate"><div class="wrap">
   <div class="head">
     <p class="eyebrow">Safety</p>
-    <h2>The agent proposes. Code decides.</h2>
-    <p class="lede">An agent can only ask. The gate is ordinary code that checks each step before anything is written; a change that misses your latency target is put back, and the run stops changing things.</p>
+    <h2>Every change is checked. <em>Bad ones are undone.</em></h2>
+    <p class="lede">Give an agent a goal in a sentence and it can only ask. A gate written in ordinary code checks every step before anything is written. A change that misses your latency target is put back, and the agent loses the right to change anything else.</p>
   </div>
   <div id="d-gate"></div>
   <p class="cap" id="gate-fact" style="margin-top:16px;max-width:90ch"></p>
@@ -213,8 +273,8 @@ tokengrid prom --url $PROM --hours 24</pre></div>
 <section id="fleet"><div class="wrap">
   <div class="head">
     <p class="eyebrow">Across clusters</p>
-    <h2>One goal, several clusters. A rollback anywhere stops changes everywhere.</h2>
-    <p class="lede">A hub reads every cluster and writes to each with its own least-privilege credentials. Step through two recorded runs.</p>
+    <h2>Works across clusters. <em>One failure stops everything.</em></h2>
+    <p class="lede">One goal, several clusters, each written with its own least-privilege credentials. Traffic moves before replicas shrink, and a failed check in any cluster stops changes in all of them. Step through two recorded runs.</p>
   </div>
   <div id="d-fleet"></div>
   <p class="cap" id="fleet-fact" style="margin-top:16px;max-width:90ch"></p>
@@ -223,7 +283,7 @@ tokengrid prom --url $PROM --hours 24</pre></div>
 <section id="soak"><div class="wrap duo" style="align-items:center">
   <div class="head" style="margin:0">
     <p class="eyebrow">Forecast</p>
-    <h2>Asleep until it is needed.</h2>
+    <h2>Idle models sleep. <em>They wake before traffic arrives.</em></h2>
     <p class="lede" id="soak-fact"></p>
     <p class="cap">Requests that nobody forecast are covered by the fast path: <code>--wake-on</code> a gateway signal.</p>
   </div>
@@ -232,9 +292,9 @@ tokengrid prom --url $PROM --hours 24</pre></div>
 
 <section id="features"><div class="wrap">
   <div class="head">
-    <p class="eyebrow">What it does</p>
-    <h2>Every capability, with the run that showed it.</h2>
-    <p class="lede">Nothing here is a mock-up. Each number comes from a recorded run in the lab or on AWS.</p>
+    <p class="eyebrow">Proof</p>
+    <h2>Every claim has <em>a run behind it.</em></h2>
+    <p class="lede">Every capability below comes with the run that showed it, the number it produced and the command that repeats it. Lab runs use simulated GPUs; the AWS runs use real ones.</p>
   </div>
   <div class="xp">
     <div class="tabs" id="xp-tabs" role="tablist"></div>
@@ -242,10 +302,20 @@ tokengrid prom --url $PROM --hours 24</pre></div>
   </div>
 </div></section>
 
+<section id="broke"><div class="wrap">
+  <div class="head">
+    <p class="eyebrow">The receipts</p>
+    <h2>It broke <span id="caught-n" class="num"></span> times. <em>Here is every one.</em></h2>
+    <p class="lede">Unit tests passed through all of these. Each was found by running the thing against a cluster, a soak or a real GPU, and each has a fix and a check that now repeats it.</p>
+  </div>
+  <div class="caught" id="caught"></div>
+</div></section>
+
 <section id="start"><div class="wrap">
   <div class="head">
     <p class="eyebrow">Start</p>
-    <h2>First result in minutes. Nothing changes until you approve.</h2>
+    <h2>One command. <em>It finds the rest.</em></h2>
+    <p class="lede">No flags, no config file, no form to fill in. Say <code>tokengrid start</code>: it finds your Prometheus and model servers, shows your idle share, and answers questions. Or paste one prompt into your coding agent and let it do the setup. Nothing changes a cluster without <code>--approve</code>.</p>
   </div>
   <div class="paths" role="tablist" id="paths"></div>
   <div class="steps" id="steps"></div>
@@ -255,12 +325,10 @@ tokengrid prom --url $PROM --hours 24</pre></div>
 <section id="real"><div class="wrap">
   <div class="head">
     <p class="eyebrow">Status</p>
-    <h2>What is real today.</h2>
-    <p class="lede">Pre-alpha. "Lab" means local clusters with simulated GPUs. One run has been made on real GPUs: an A10G and a T4 on AWS, one small model, about 75 minutes.</p>
+    <h2>What is real today. <em>What is not.</em></h2>
+    <p class="lede">Pre-alpha. "Lab" means local clusters with simulated GPUs. Real-GPU runs so far: an A10G and a T4, then four A10Gs, on AWS, a few hours in total.</p>
   </div>
-  <div class="card tablewrap" style="margin-bottom:32px"><table id="status"></table></div>
-  <h3 style="margin-bottom:14px">What running it for real caught</h3>
-  <div class="caught" id="caught"></div>
+  <div class="card tablewrap"><table id="status"></table></div>
 </div></section>
 </main>
 
@@ -282,7 +350,7 @@ const pct = (x) => Math.round(100 * x) + "%";
 (function board() {
   const op = TG.operate && TG.operate.operate;
   if (!op) return;
-  $("goal").textContent = op.goal;
+  $("goal").textContent = op.goal.split(". ")[0] + "."; $("goal").title = op.goal;
   const beats = [], t = op.transcript;
   const brief = (tool, out) => {
     try {
@@ -367,17 +435,53 @@ const pct = (x) => Math.round(100 * x) + "%";
     if (timer) return stop();
     if (at >= beats.length - 1) show(0);
     $("play").textContent = "Pause";
-    timer = setInterval(() => { if (at >= beats.length - 1) return stop(); show(at + 1); }, 1500);
+    timer = setInterval(() => { if (at >= beats.length - 1) return stop(); show(at + 1); }, 1100);
   };
   $("prev").onclick = () => { stop(); show(at - 1); };
   $("next").onclick = () => { stop(); show(at + 1); };
   scrub.oninput = () => { stop(); show(+scrub.value); };
   list.onclick = (e) => { const li = e.target.closest("li"); if (li) { stop(); show(+li.dataset.i, false); } };
   show(at);
+  // Play the run once when the page opens; any click on the board takes over.
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) setTimeout(() => $("play").onclick(), 900);
   const end = stateAt(beats.length - 1);
   $("hero-facts").innerHTML = [[`${op.changes.filter((c) => c.outcome === "verified").length} of ${op.changes.length}`, "changes verified against the latency target"], [end.quota, "A100s freed and handed to batch"],
-    [end.p95 == null ? "–" : end.p95.toFixed(2) + " s", "p95 first token afterwards, target 1.0 s"], ["0", "requests that pass through Tokengrid"]].map(([b, t]) => `<div><b class="num">${b}</b><span>${t}</span></div>`).join("");
+    [end.p95 == null ? "–" : end.p95.toFixed(2) + " s", "p95 first token afterwards, target 1.0 s"], [op.tokens_used.toLocaleString("en"), `model tokens for the whole run, ${op.turns} turns`]].map(([b, t]) => `<div><b class="num">${b}</b><span>${t}</span></div>`).join("");
   $("rec").textContent = `Recorded ${TG.recorded || ""} against the lab cluster (simulated GPUs). The agent's words and tool calls are as it produced them; tool results are shortened.`;
+})();
+
+
+/* ---------- The stack: five systems that each decide alone, then the plan above them ---------- */
+(function stack() {
+  const pilots = [
+    ["Gateway", "LiteLLM", "which route gets this request", "which cluster serves a token cheapest right now", "route weights"],
+    ["Router", "llm-d", "which pod gets this request", "whether half those pods should exist", "one scorer weight"],
+    ["Autoscaler", "HPA · KEDA", "how many replicas, from one metric", "what a replica can really serve, or what other models need", "its floor and ceiling"],
+    ["Model servers", "vLLM · Dynamo", "nothing: they run the count they are given", "the burst that is due in twenty minutes", "replicas; zero is sleep"],
+    ["Batch queue", "Kueue", "which job is admitted, inside a quota", "the GPUs serving is not using", "quota per GPU type"],
+  ];
+  const says = {
+    today: ["No one decides across these five.", "Each system is correct inside its own view. The fleet-wide questions have no owner: which model sleeps, which GPU type serves which model, when batch gets the spare GPUs."],
+    with: ["tokengrid", "Measures the fleet, makes one plan, and writes it into each system as an ordinary setting. Every write is checked against your latency target and undone on a miss."],
+    off: ["tokengrid · stopped", "Nothing breaks. Each system keeps the last value it was given and requests are served as before. Tokengrid was never in their path."],
+  };
+  const el = $("stk");
+  el.innerHTML = `<div class="plane"><div><b id="stk-h"></b><p id="stk-p"></p></div><ol><li>Observe</li><li>Measure</li><li>Decide</li><li>Act</li></ol></div>
+    <div class="pilots">${pilots.map(([n, tool, dec, blind, set]) => `<div class="pilot"><i class="wire" aria-hidden="true"></i>
+      <header><b>${n}</b><span>${tool}</span></header>
+      <p><small>Decides</small>${dec}</p>
+      <p class="s-today"><small>Cannot see</small>${blind}</p>
+      <p class="s-with"><small>Tokengrid sets</small>${set}</p>
+      <p class="s-off"><small>Tokengrid stopped</small>keeps ${set.replace("its ", "the last ").replace(/^(route|one|replicas|quota)/, "the last $1")}</p></div>`).join("")}</div>
+    <div class="rail" aria-hidden="true"><span>apps</span><i></i><span>request path · yours · it never crosses Tokengrid</span></div>`;
+  const seg = $("stk-seg");
+  const set = (k) => {
+    el.dataset.state = k;
+    $("stk-h").textContent = says[k][0]; $("stk-p").textContent = says[k][1];
+    [...seg.children].forEach((b) => b.setAttribute("aria-pressed", b.dataset.k === k));
+  };
+  seg.onclick = (e) => { const b = e.target.closest("button"); if (b) set(b.dataset.k); };
+  set("today");
 })();
 
 /* ---------- Waste ---------- */
@@ -387,6 +491,7 @@ const pct = (x) => Math.round(100 * x) + "%";
     ["cold_model", "cold", "Cold model", "a model that got no traffic"], ["unallocated", "", "Unallocated", "no workload on the GPU"], ["light_load", "", "Light load", "under 30% of its own busy level"]];
   const sw = { work: "background:var(--serve);border-color:var(--serve)", spare: "background:var(--accent);border-color:var(--accent)", cold: "background:repeating-linear-gradient(135deg,var(--idle) 0 3px,var(--mute) 3px 4px)" };
   $("waste-title").textContent = `${r.gpu_hours.toFixed(1)} reserved GPU-hours in the lab`;
+  $("idle-pct").textContent = pct(1 - r.hours.working / r.gpu_hours);
   $("stack").innerHTML = rows.filter(([k]) => r.hours[k] / r.gpu_hours > .02).map(([k, c]) => `<div class="${c}" data-k="${k}" style="flex:${r.hours[k]}" title="${k}">${pct(r.hours[k] / r.gpu_hours)}</div>`).join("");
   $("keys").innerHTML = rows.map(([k, c, name, what]) => `<div data-k="${k}"><i style="${sw[c] || ""}"></i><span><b style="font-family:var(--body)">${name}</b> <span style="color:var(--mute)">${what}</span></span><b class="num">${r.hours[k].toFixed(1)} h</b></div>`).join("");
   let cur = null;
@@ -402,7 +507,6 @@ const pct = (x) => Math.round(100 * x) + "%";
 /* ---------- Diagrams (drawn by site.js, numbers from the recorded data) ---------- */
 (function diagrams() {
   const F = TG.facts || {}, V = F.viz || {}, r = TG.report, bt = TG.backtest, op = TG.operate && TG.operate.operate;
-  TGD.paths($("d-paths"));
 
   const done = op ? op.changes.map((c) => `\`${c.step.target}\` ${c.step.from} → ${c.step.to} ${c.outcome.replace("_", " ")}`).join("; ") + "." : "";
   TGD.loop($("d-loop"), [
@@ -553,21 +657,26 @@ const pct = (x) => Math.round(100 * x) + "%";
 
 /* ---------- Start ---------- */
 (function start() {
-  const out = (TG.start || "").split("3. Your commands")[0].trim();
+  const out = (TG.start || "").split("3. Your commands")[0].split("2. What is running")[0].trim();
+  const prompt = "Install Tokengrid (cargo install --git https://github.com/dshakes/tokengrid tokengrid) and run\n`tokengrid start` against my current kubectl context. It is read-only. If a check fails, fix what it\nnames and run it again; show me any change to the cluster before you make it. Never pass --approve.\nFinish by telling me what share of my GPU-hours is idle and the first command you would run.";
+  const talk = "  59% of the 8.8 reserved GPU-hours in the last hour did no work.\n\n4. Ask it anything. It can read, not change.\n\nThe biggest loss was spare replicas at 2.92 GPU-hours. First action: measure lab/hot on the A100.\nIt is the only model with more than one replica, and it has no capacity curve yet.\n\nyou> _";
   const paths = [
-    ["On your laptop, no GPUs", [
-      ["Bring up the lab", "A local cluster with eight simulated GPUs, the llm-d router, Kueue, a LiteLLM gateway and Prometheus. Needs Docker, kind, kubectl, helm, Rust and uv.", "git clone https://github.com/dshakes/tokengrid && cd tokengrid\nlab/up.sh\nkubectl -n lab port-forward deploy/prometheus 19090:9090 &\nalias tg=\"cargo run --release --\"; P=http://127.0.0.1:19090"],
-      ["Let it check itself and tell you what to run", "It checks what it needs, lists what is running, and prints your next commands with your values filled in.", "tg start --url $P --namespace lab", out],
-      ["Give the agent a goal", "Sign in to the Claude API once. Leave off --approve to watch it plan without changing anything.", "ant auth login   # or set ANTHROPIC_API_KEY\ntg operate \"Free as many GPUs for batch work as is safe.\" --namespace lab --prom $P --approve"],
+    ["One command", [
+      ["Install it and say start", "No flags and no config. It needs kubectl pointing at your cluster (read access is enough) and a Prometheus in that cluster. It finds both, connects itself and changes nothing.", "cargo install --git https://github.com/dshakes/tokengrid tokengrid\ntokengrid start"],
+      ["It checks itself and shows you the idle share", "If something is missing it names the fix, and `tokengrid onboard` writes the scrape configuration for you to review. This is what it printed in the lab.", "tokengrid start", "Found Prometheus: service prometheus in namespace lab. Connected at http://127.0.0.1:55632.\nFound 7 model server(s) in namespace lab.\n\n" + out + "\n\n" + talk],
+      ["Then just talk to it", "With Claude API credentials it stays and answers questions about your fleet in plain words. It can read, not change. When you are ready, give it a goal.", "ant auth login   # or set ANTHROPIC_API_KEY\ntokengrid operate \"Free as many GPUs for batch work as is safe.\" --namespace <your models> --prom http://127.0.0.1:9090"],
     ]],
-    ["Against your cluster", [
-      ["Install the command", "One Rust binary. It uses your current kubeconfig context and your Prometheus.", "cargo install --git https://github.com/dshakes/tokengrid tokengrid"],
-      ["Read-only first", "The checks tell you what is missing: GPU metrics, model server metrics, a latency bucket at your target.", "tokengrid doctor --url http://prometheus:9090 --namespace <your models>\ntokengrid prom --url http://prometheus:9090 --hours 24"],
-      ["Get a plan, read it, then decide", "Nothing here writes to the cluster. The plan is a JSON file you can review.", "tokengrid --advise curves/ prom --url http://prometheus:9090 > advice.json\ntokengrid apply advice.json --namespace <your models> --prom http://prometheus:9090"],
+    ["Hand it to your agent", [
+      ["Paste this into Claude Code, Cursor or Codex", "Your coding agent installs it, runs the first check, fixes what the check names and reports back. The prompt keeps it read-only.", prompt],
+      ["Or plug Tokengrid into the agent you already use", "A read-only MCP server: the fleet report and replica advice become tools your agent can call.", "claude mcp add tokengrid -- tokengrid mcp --url http://127.0.0.1:9090"],
     ]],
-    ["Running in the cluster", [
-      ["Use the published image", "A non-root image with nothing in it but the binary. The chart pulls it; build your own from the repository if you prefer.", "docker pull ghcr.io/dshakes/tokengrid:v0.0.2"],
-      ["Install with Helm, proposing only", "It gets the least access it can work with: it cannot delete, create pods or read secrets.", "helm -n <your models> install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.2 \\\n  --set prometheus=http://prometheus:9090"],
+    ["No cluster: on a laptop", [
+      ["Bring up the lab", "A local cluster with eight simulated GPUs, the llm-d router, Kueue, a LiteLLM gateway and Prometheus. Needs Docker, kind, kubectl, helm, Rust and uv.", "git clone https://github.com/dshakes/tokengrid && cd tokengrid\nlab/up.sh"],
+      ["Say start", "The same one command, against the lab.", "KUBECONFIG=lab/.kubeconfig cargo run --release -- start"],
+      ["Give the agent a goal", "Leave off --approve to watch it plan without changing anything.", "kubectl -n lab port-forward svc/prometheus 9090:9090 &\ncargo run --release -- operate \"Free as many GPUs for batch work as is safe.\" --namespace lab --prom http://127.0.0.1:9090 --approve"],
+    ]],
+    ["Keep it running", [
+      ["Install with Helm, proposing only", "A non-root image with nothing in it but the binary, signed. It gets the least access it can work with: it cannot delete, create pods or read secrets.", "helm -n <your models> install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.2 \\\n  --set prometheus=http://prometheus:9090"],
       ["Turn it on when the plans look right", "Set approve to act on its own plans, or give it a goal to run the operator agent on a loop.", "helm -n <your models> upgrade tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.2 --reuse-values --set approve=true\n# or: --set goal=\"Keep batch supplied with every GPU serving does not need.\""],
     ]],
   ];
@@ -575,7 +684,7 @@ const pct = (x) => Math.round(100 * x) + "%";
   tabs.innerHTML = paths.map(([name], i) => `<button role="tab" data-i="${i}" aria-selected="${i === 0}">${name}</button>`).join("");
   const pick = (i) => {
     [...tabs.children].forEach((b, j) => b.setAttribute("aria-selected", j === i));
-    $("steps").innerHTML = paths[i][1].map(([h, p, code, printed]) => `<div class="step"><div><h3>${h}</h3><p>${p}</p><div class="codebox"><pre>${esc(code)}</pre></div>${printed ? `<details><summary style="cursor:pointer;color:var(--mute);font-size:.9rem">What it printed in the lab</summary><pre style="margin-top:8px">${esc(printed)}</pre></details>` : ""}</div></div>`).join("");
+    $("steps").innerHTML = paths[i][1].map(([h, p, code, printed]) => `<div class="step"><div><h3>${h}</h3><p>${md(p)}</p><div class="codebox"><pre>${esc(code)}</pre></div>${printed ? `<details open><summary style="cursor:pointer;color:var(--mute);font-size:.9rem">What it printed in the lab</summary><pre style="margin-top:8px">${esc(printed)}</pre></details>` : ""}</div></div>`).join("");
     window.addCopy && window.addCopy($("steps"));
   };
   tabs.onclick = (e) => { const b = e.target.closest("button"); if (b) pick(+b.dataset.i); };
@@ -585,6 +694,7 @@ const pct = (x) => Math.round(100 * x) + "%";
 /* ---------- Status ---------- */
 (function real() {
   $("status").innerHTML = "<thead><tr><th>Piece</th><th>Today</th><th>Checked in</th><th>Not yet</th></tr></thead><tbody>" + (TG.status || []).map((r) => `<tr><td><b>${r[0]}</b></td><td>${md(r[1])}</td><td>${md(r[2])}</td><td style="color:var(--mute)">${md(r[3])}</td></tr>`).join("") + "</tbody>";
+  $("caught-n").textContent = (TG.caught || []).length;
   $("caught").innerHTML = (TG.caught || []).map((c) => `<div class="card"><span class="chip bad"><span class="dot"></span>${esc(c[0])}</span><h3>${esc(c[1])}</h3><p>${md(c[2])}</p><p><b>Fixed.</b> ${md(c[3])}</p></div>`).join("");
 })();
 window.addCopy && window.addCopy(document);

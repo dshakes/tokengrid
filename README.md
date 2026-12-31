@@ -1,26 +1,57 @@
 <a href="https://dshakes.github.io/tokengrid/">
-  <img src="docs/assets/overview.svg" alt="Tokengrid, the decision plane for LLM inference. Requests go from apps through the gateway and router to the model servers. Tokengrid sits above that path: it reads metrics and writes route weights, scorer weights, replicas, autoscaler bounds and batch quota. No request passes through it." width="100%">
+  <img src="docs/assets/hero.svg" alt="Tokengrid: stop paying for idle GPUs. A recorded lab run: given the goal to free GPUs for batch work safely, the agent slept an idle model, removed a spare replica and handed two A100s to batch. Three of three changes verified; p95 first-token latency 0.25 s against a 1.0 s target." width="100%">
 </a>
 
-# Tokengrid
-
-**The decision plane for LLM inference.** Tokengrid measures your GPU fleet, decides what runs where, and drives llm-d, Kueue, NVIDIA Dynamo, HPA and KEDA, and your gateway to do it. It owns no request path: if Tokengrid stops, the last plan keeps serving. Every write is verified, reversible and journaled, and agents act only through a gate.
-
-<p>
-  <a href="https://dshakes.github.io/tokengrid/"><b>Site: step through recorded runs</b></a> ·
+<p align="center">
+  <a href="https://dshakes.github.io/tokengrid/"><b>Live site</b></a> ·
   <a href="https://dshakes.github.io/tokengrid/docs.html"><b>Docs</b></a> ·
   <a href="https://dshakes.github.io/tokengrid/architecture.html"><b>Architecture</b></a> ·
-  <a href="docs/DESIGN.md">Design</a> ·
-  <a href="docs/adr">Decision records</a> ·
+  <a href="#quick-start">Quick start</a> ·
   <a href="#status">Status</a>
 </p>
 
-<p>
+<p align="center">
   <a href="https://github.com/dshakes/tokengrid/actions/workflows/ci.yml"><img src="https://github.com/dshakes/tokengrid/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/licence-Apache--2.0-blue" alt="Apache-2.0">
   <img src="https://img.shields.io/badge/rust-2024-orange" alt="Rust 2024">
   <img src="https://img.shields.io/badge/status-pre--alpha-lightgrey" alt="pre-alpha">
 </p>
+
+# Tokengrid
+
+**Stop paying for idle GPUs.** Tokengrid finds the GPU-hours your inference fleet reserves and never uses, then gets them back: it sleeps idle models, trims spare replicas and hands the freed GPUs to batch. Every change is checked against your latency target and undone if it misses.
+
+It is one open-source Rust binary. It is never in the request path: if Tokengrid stops, your stack keeps serving on the last settings it was given.
+
+## The problem
+
+Five systems run your inference. Each does its own job well, and none of them sees the whole fleet.
+
+| System | Decides | Cannot see |
+|---|---|---|
+| Gateway (LiteLLM) | which route gets this request | which cluster serves a token cheapest right now |
+| Router (llm-d) | which pod gets this request | whether half those pods should exist |
+| Autoscaler (HPA, KEDA) | how many replicas, from one metric | what a replica can really serve, or what other models need |
+| Model servers (vLLM, Dynamo) | nothing: they run the count they are given | the burst that is due in twenty minutes |
+| Batch queue (Kueue) | which job is admitted, inside a quota | the GPUs serving is not using |
+
+So GPUs sit reserved and idle while every dashboard is green. In our lab, **75% of reserved GPU-hours did no work** with all five systems healthy. One read-only command shows the same split for your fleet:
+
+```sh
+tokengrid prom --url http://prometheus:9090 --hours 24
+```
+
+## What Tokengrid does
+
+1. **Measures.** It load-tests each model on each GPU type, so it knows what one replica can serve inside your latency target. Nothing is sized on a guess.
+2. **Decides.** It makes one plan for the fleet: replicas, what sleeps, which cluster, what batch gets. The plan is replayed against real traffic and refused if it would serve worse than today.
+3. **Acts, carefully.** It writes one change at a time into the systems you already run, waits, reads p95 first-token latency, and rolls back on a miss.
+
+You can run it as a plain controller, or give an agent a goal in one sentence. The agent can only ask; a gate written in ordinary code decides what is allowed.
+
+<p align="center"><img src="docs/assets/demo.gif" alt="Terminal replay of a recorded lab run: the operator agent is given a goal, plans, makes three verified changes and reports" width="860"></p>
+
+<sub>Recorded against the local lab. The agent's words and tool calls are as it produced them, wrapped to fit; tool results are condensed.</sub>
 
 ## What recorded runs showed
 
@@ -28,50 +59,84 @@
 |---|---|
 | **3 of 3 changes verified** | Given one sentence, the operator agent slept an idle model, removed a spare replica and handed **2** A100s to batch. p95 first-token latency afterwards: **0.25 s** against a 1.0 s target. Lab, simulated GPUs. |
 | **Asleep 30 of 55 minutes** | A model used one minute in forty was slept, woken ahead of its next burst and slept again. **0 of 5** requests failed. Lab soak. |
-| **4,241 against 875 tokens/s** | Real vLLM on an A10G and a T4 on AWS, read through the real DCGM exporter. Placement moved the model to the A10G: **$1.53 → $1.01** an hour. |
-| **One rollback stops everything** | With the destination cluster cordoned, the fleet agent's first change was rolled back and it was refused any further change. Both clusters ended as they began. |
+| **$1.53 → $1.01 an hour** | Real vLLM on an A10G and a T4 on AWS, read through the real DCGM exporter: 4,241 against 875 tokens/s. Placement moved the model to the A10G. |
+| **One failure stops everything** | With the destination cluster cordoned, the fleet agent's first change was rolled back and it was refused any further change. Both clusters ended as they began. |
+| **It broke 20 times** | Running it against clusters, soaks and real GPUs found 20 faults that unit tests had passed. [Each one, with its fix](https://dshakes.github.io/tokengrid/#broke). |
 
 Each row is a run you can [step through on the site](https://dshakes.github.io/tokengrid/) and repeat with a script in [`lab/`](lab/). The source numbers are in [`docs/data/`](docs/data/).
 
-<p align="center"><img src="docs/assets/demo.gif" alt="Terminal replay of a recorded lab run: the operator agent is given a goal, plans, makes three verified changes and reports" width="860"></p>
-
-<sub>Recorded against the local lab. The agent's words and tool calls are as it produced them, wrapped to fit; tool results are condensed.</sub>
-
 ## Quick start
 
-**Read-only, against your Prometheus (two minutes).** Needs a Rust toolchain, and a Prometheus that scrapes the NVIDIA DCGM exporter and vLLM. `doctor` says exactly what is missing.
+One command. No flags, no config file, nothing to fill in.
 
 ```sh
 cargo install --git https://github.com/dshakes/tokengrid tokengrid
-tokengrid doctor --url http://prometheus:9090 --namespace <your models>
-tokengrid prom   --url http://prometheus:9090 --hours 24     # where the reserved GPU-hours went
+tokengrid start
 ```
 
-**Everything, on your laptop, no GPUs.** A kind cluster with simulated GPUs, the llm-d router, Kueue, a LiteLLM gateway and Prometheus. Needs Docker, kind, kubectl, helm and `uv`.
+`start` finds your Prometheus and your model servers, connects itself, checks what it needs, and shows you how much of the fleet is idle. Then it stays and answers questions in plain words. It changes nothing.
+
+```text
+Found Prometheus: service prometheus in namespace lab. Connected at http://127.0.0.1:55632.
+Found 7 model server(s) in namespace lab.
+
+[ok  ] Prometheus answers
+[ok  ] GPU metrics
+[ok  ] model server metrics (vLLM)
+[ok  ] first-token histogram has a 1.0s bucket
+
+  59% of the 8.8 reserved GPU-hours in the last hour did no work.
+
+4. Ask it anything. It can read, not change.
+
+The biggest loss was spare replicas at 2.92 GPU-hours. First action: measure lab/hot on the A100.
+It is the only model with more than one replica, and it has no capacity curve yet.
+
+you> _
+```
+
+<sub>From a run against the local lab. A failed check names the fix: `[FAIL] model server metrics -> have Prometheus scrape each vLLM pod`, and `tokengrid onboard` writes that scrape configuration for you to review.</sub>
+
+**What you need**
+
+| | |
+|---|---|
+| `kubectl` pointing at the cluster | Read access is enough. `start` uses it to find and reach Prometheus. |
+| Prometheus in the cluster | Scraping the NVIDIA DCGM exporter and vLLM. If it is not, `start` says exactly what is missing. |
+| A Rust toolchain | To install. Or use the image: `ghcr.io/dshakes/tokengrid:v0.0.2`. |
+| Claude API credentials (optional) | Only for the questions and the agents: `ant auth login`, or set `ANTHROPIC_API_KEY`. |
+
+**Or hand it to your coding agent.** Paste this into Claude Code, Cursor or Codex:
+
+```text
+Install Tokengrid (cargo install --git https://github.com/dshakes/tokengrid tokengrid) and run
+`tokengrid start` against my current kubectl context. It is read-only. If a check fails, fix what it
+names and run it again; show me any change to the cluster before you make it. Never pass --approve.
+Finish by telling me what share of my GPU-hours is idle and the first command you would run.
+```
+
+**No cluster? Run everything on a laptop.** A kind cluster with simulated GPUs, the llm-d router, Kueue, a LiteLLM gateway and Prometheus. Needs Docker, kind, kubectl, helm and `uv`.
 
 ```sh
 git clone https://github.com/dshakes/tokengrid && cd tokengrid
-lab/up.sh
-kubectl -n lab port-forward deploy/prometheus 19090:9090 &
-cargo run --release -- start --url http://127.0.0.1:19090 --namespace lab   # checks itself, prints your next commands
+lab/up.sh && KUBECONFIG=lab/.kubeconfig cargo run --release -- start
 ```
 
-**In your cluster, proposing only.** The chart gives it the least access it can work with: it cannot delete, create pods or read Secrets.
+**Then give it a goal.** Leave off `--approve` to watch it plan without changing anything.
+
+```sh
+tokengrid --curves curves/ operate "Free as many GPUs for batch work as is safe." \
+  --namespace <your models> --prom http://127.0.0.1:9090 --approve
+```
+
+**Or keep it running in the cluster, proposing only.** The chart gives it the least access it can work with: it cannot delete, create pods or read Secrets.
 
 ```sh
 helm -n <your models> install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.2 \
   --set prometheus=http://prometheus:9090
 ```
 
-**Give an agent a goal.** Leave off `--approve` to watch it plan without changing anything.
-
-```sh
-ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-tokengrid --curves curves/ operate "Free as many GPUs for batch work as is safe." \
-  --namespace <your models> --prom http://prometheus:9090 --approve
-```
-
-Nothing changes a cluster without `--approve`. [The full path, every command and every option](https://dshakes.github.io/tokengrid/docs.html#path).
+Nothing changes a cluster without `--approve`. [Every command and every option](https://dshakes.github.io/tokengrid/docs.html#path).
 
 ## What it drives
 
@@ -117,7 +182,7 @@ Pre-alpha. "Lab" means it ran end to end on local clusters with **simulated GPUs
 | Act on GPUs | Replicas, sleep and wake, Kueue quota, llm-d scorer weights, Dynamo service replicas, HPA and KEDA bounds; a fast path between cycles for queues and wake-on-request; verify and roll back | lab, CI; Dynamo against the real 1.4.2 operator with its mocker engine; the fast path, an HPA floor and a KEDA 2.21.2 floor live in the lab; sleep, wake and a rollback on real GPUs on AWS; a Dynamo vLLM worker scaled 1 to 2 on real GPUs; a two-GPU replica scaled 1 to 2 | Dynamo's disaggregated prefill and decode on GPUs |
 | Providers | Cheapest-first split, applied to a LiteLLM gateway or to any Gateway API HTTPRoute; requests, failures and tokens per provider from the gateway's metrics; what Anthropic and OpenAI billed, beside the estimate | lab, CI; HTTPRoute weights applied and rolled back in the lab, with no gateway behind the route; billing against a local stand-in only | Billing checked against the real provider APIs; traffic shown following HTTPRoute weights |
 | Global | Exact placement across clusters and GPU types (an integer program, greedy as the fallback), with optional cover for losing a cluster; what to reserve | lab with two clusters: measured, placed, applied, traffic moved; the published v0.0.1 chart and image run as an in-cluster hub that applied a cover plan across both | Solve time on a large fleet |
-| Agent | Operates toward a goal in one cluster or across several, one gated and verified change at a time; investigates a rollback without being able to change anything; reads its earlier runs; can run your load test; answers questions | lab, live runs: a rollback, a two-cycle continuous run, its own load test, a run from inside the cluster, one run that moved a model across two clusters, and an investigation of a real rollback; the gate in unit tests; one run on real GPUs on AWS; a forced fleet halt across two clusters; its load test run as a Job in the cluster | Continuous mode run for days |
+| Agent | Operates toward a goal in one cluster or across several, one gated and verified change at a time; investigates a rollback without being able to change anything; reads its earlier runs; can run your load test; answers questions | lab, live runs: a rollback, an 8-hour continuous run in the cluster (32 cycles, 5 verified changes following demand that was tripled and restored four times, no restarts), its own load test, a run from inside the cluster, one run that moved a model across two clusters, and an investigation of a real rollback; the gate in unit tests; one run on real GPUs on AWS; a forced fleet halt across two clusters; its load test run as a Job in the cluster | Continuous mode run for days; the 8-hour run used about a million model tokens, one cycle every 15 minutes |
 | Deploy | Non-root image pinned by digest, Helm chart, least-privilege RBAC, runs as a controller in the cluster | lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI; image and chart v0.0.2 published to ghcr.io with an SBOM and build provenance, both signed; cosign verify passes for each; the published v0.0.1 chart installed in the lab | The v0.0.2 chart was rendered from the registry, not installed in a cluster |
 | Records | Hash-chained journal, on disk or replicated on NATS JetStream; OpenTelemetry traces; MCP server | lab; the replicated journal on three NATS servers with one deleted mid-run | The replicated journal with NATS credentials and TLS |
 <!-- status:end -->

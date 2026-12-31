@@ -93,7 +93,7 @@
     const paint = () => {
       svg.querySelector(".tgp").classList.toggle("dim", !up);
       b.textContent = up ? "Stop Tokengrid" : "Start Tokengrid"; b.setAttribute("aria-pressed", !up);
-      cap.innerHTML = up ? "Amber: decisions. Grey: your requests." : "<b>Stopped.</b> Requests still flow: the last applied plan keeps serving.";
+      cap.innerHTML = up ? "Blue: decisions. Grey: your requests." : "<b>Stopped.</b> Requests still flow: the last applied plan keeps serving.";
     };
     b.onclick = () => { up = !up; paint(); }; paint();
     flow(svg, "#rail", 4, 5, "rqdot", 3.5);

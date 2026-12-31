@@ -19,12 +19,88 @@ use std::fmt::Write as _;
 use anyhow::{Context, Result, bail};
 use k8s_openapi::api::apps::v1::{Deployment, ReplicaSet};
 use k8s_openapi::api::batch::v1::Job;
-use k8s_openapi::api::core::v1::{ConfigMap, Pod};
+use k8s_openapi::api::core::v1::{ConfigMap, Container, Pod, Service, ServicePort};
 use kube::api::{
     Api, ApiResource, DynamicObject, GroupVersionKind, Patch, PatchParams, PostParams,
 };
 
 use crate::apply::Adapter;
+
+fn serves_a_model(c: &Container) -> bool {
+    c.image.as_deref().is_some_and(|i| i.contains("vllm"))
+        || c.args.iter().flatten().any(|a| a == "--model")
+}
+
+/// What a first run needs to know and should not have to be told.
+pub struct Found {
+    /// Services that look like a Prometheus server: namespace, name, port. Likeliest first.
+    pub prometheus: Vec<(String, String, i32)>,
+    /// Namespaces that hold model servers, with how many. Most first.
+    pub model_namespaces: Vec<(String, usize)>,
+}
+
+/// Look across the cluster for a Prometheus and for model servers. Reads only.
+///
+/// # Errors
+/// When there are no cluster credentials, or they may not list Services and Deployments
+/// in every namespace.
+pub async fn discover() -> Result<Found> {
+    const NOT_THE_SERVER: [&str; 7] = [
+        "operator",
+        "operated",
+        "alertmanager",
+        "exporter",
+        "kube-state",
+        "pushgateway",
+        "adapter",
+    ];
+    let client = kube::Client::try_default()
+        .await
+        .context("no usable Kubernetes credentials")?;
+    let list = kube::api::ListParams::default();
+    let mut prometheus = Vec::new();
+    for s in Api::<Service>::all(client.clone())
+        .list(&list)
+        .await
+        .context("listing services")?
+    {
+        let (Some(ns), Some(name)) = (s.metadata.namespace, s.metadata.name) else {
+            continue;
+        };
+        if !name.contains("prometheus") || NOT_THE_SERVER.iter().any(|w| name.contains(w)) {
+            continue;
+        }
+        let ports = s.spec.and_then(|s| s.ports).unwrap_or_default();
+        let web =
+            |p: &&ServicePort| p.port == 9090 || matches!(p.name.as_deref(), Some("web" | "http"));
+        if let Some(p) = ports.iter().find(web).or(ports.first()) {
+            prometheus.push((ns, name, p.port));
+        }
+    }
+    prometheus.sort_by_key(|(_, _, port)| *port != 9090);
+    let mut count = std::collections::BTreeMap::<String, usize>::new();
+    for d in Api::<Deployment>::all(client)
+        .list(&list)
+        .await
+        .context("listing deployments")?
+    {
+        let containers = d
+            .spec
+            .template
+            .spec
+            .map(|s| s.containers)
+            .unwrap_or_default();
+        if let (Some(ns), true) = (d.metadata.namespace, containers.iter().any(serves_a_model)) {
+            *count.entry(ns).or_default() += 1;
+        }
+    }
+    let mut model_namespaces: Vec<_> = count.into_iter().collect();
+    model_namespaces.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    Ok(Found {
+        prometheus,
+        model_namespaces,
+    })
+}
 
 pub struct Deployments {
     client: kube::Client,
@@ -86,10 +162,12 @@ impl Deployments {
             .into_iter()
             .filter_map(|d| {
                 let spec = d.spec;
-                let c = spec.template.spec?.containers.into_iter().find(|c| {
-                    c.image.as_deref().is_some_and(|i| i.contains("vllm"))
-                        || c.args.iter().flatten().any(|a| a == "--model")
-                })?;
+                let c = spec
+                    .template
+                    .spec?
+                    .containers
+                    .into_iter()
+                    .find(serves_a_model)?;
                 let port = c.ports.into_iter().flatten().next()?;
                 Some(ModelServer {
                     name: d.metadata.name?,

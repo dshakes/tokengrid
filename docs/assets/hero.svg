@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 600" role="img" aria-label="Tokengrid: stop paying for idle GPUs. A recorded lab run: given the goal to free as many GPUs for batch work as is safe, the agent slept an idle model, removed a spare replica and handed two A100s to batch. Three of three changes verified, p95 first-token latency 0.25 seconds against a 1 second target.">
+<defs>
+  <linearGradient id="grad" x1="0" x2="1"><stop offset="0" stop-color="#6C8CFF"/><stop offset="1" stop-color="#3EE0CF"/></linearGradient>
+  <linearGradient id="serve" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8AA3FF"/><stop offset="1" stop-color="#6C8CFF"/></linearGradient>
+  <linearGradient id="edge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6C8CFF"/><stop offset=".4" stop-color="#1E2231"/><stop offset=".7" stop-color="#1E2231"/><stop offset="1" stop-color="#3EE0CF"/></linearGradient>
+  <radialGradient id="g1" cx=".2" cy=".2" r=".6"><stop offset="0" stop-color="#6C8CFF" stop-opacity=".28"/><stop offset="1" stop-color="#6C8CFF" stop-opacity="0"/></radialGradient>
+  <radialGradient id="g2" cx=".85" cy=".1" r=".5"><stop offset="0" stop-color="#3EE0CF" stop-opacity=".16"/><stop offset="1" stop-color="#3EE0CF" stop-opacity="0"/></radialGradient>
+  <pattern id="dots" width="7" height="7" patternUnits="userSpaceOnUse"><rect width="7" height="7" fill="#1B1A1C"/><circle cx="3.5" cy="3.5" r="1.2" fill="#FFC24B" opacity=".85"/></pattern>
+  <style>
+    text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #F3F4F8; }
+    .h { font-size: 68px; font-weight: 650; letter-spacing: -3px; }
+    .hi { font-family: Georgia, "Times New Roman", serif; font-style: italic; font-weight: 400; font-size: 74px; letter-spacing: -2px; fill: url(#grad); }
+    .p { font-size: 21px; fill: #8B91A5; } .pb { fill: #F3F4F8; font-weight: 600; }
+    .m, .lg, .ts, .tn, .k { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+    .m { font-size: 13.5px; } .k { font-size: 13px; fill: #8B91A5; }
+    .lg { font-size: 13.5px; } .tn { font-size: 13px; font-weight: 600; fill: #fff; } .ts { font-size: 10.5px; fill: #fff; opacity: .85; }
+    .n { font-size: 30px; font-weight: 650; letter-spacing: -1px; }
+  </style>
+</defs>
+<rect width="1200" height="600" rx="24" fill="#06070C"/><rect width="1200" height="600" rx="24" fill="url(#g1)"/><rect width="1200" height="600" rx="24" fill="url(#g2)"/>
+<rect x="56" y="60" width="330" height="34" rx="17" fill="#0D0F17" stroke="#1E2231"/><rect x="62" y="66" width="62" height="22" rx="11" fill="url(#grad)"/>
+<text x="93" y="82" text-anchor="middle" class="k" style="fill:#06070C;font-weight:600">v0.0.2</text><text x="136" y="82" class="k">open source · one Rust binary</text>
+<text x="56" y="190" class="h">Stop paying for</text><text x="56" y="268" class="hi">idle GPUs.</text>
+<text x="56" y="330" class="p">Tokengrid finds the GPU-hours your inference fleet</text>
+<text x="56" y="360" class="p">reserves and never uses, then gets them back.</text>
+<text x="56" y="408" class="p pb">Every change is checked against your latency</text>
+<text x="56" y="438" class="p pb">target and undone if it misses.</text>
+<text x="56" y="486" class="p">Never in the request path.</text>
+<text x="56" y="546" class="k">drives llm-d · Kueue · NVIDIA Dynamo · HPA · KEDA · LiteLLM</text>
+
+<rect x="640" y="60" width="504" height="480" rx="18" fill="url(#edge)"/><rect x="641" y="61" width="502" height="478" rx="17" fill="#0D0F17"/>
+<path d="M641 110H1143" stroke="#1E2231"/><circle cx="664" cy="86" r="5" fill="#1E2231"/><circle cx="680" cy="86" r="5" fill="#1E2231"/><circle cx="696" cy="86" r="5" fill="#1E2231"/>
+<text x="716" y="91" class="m"><tspan fill="#3EE0CF">tokengrid</tspan><tspan fill="#8B91A5"> operate </tspan>"Free GPUs for batch, safely."</text>
+<text x="668" y="140" class="lg" opacity=".25">tail-b 1 → 0   verified   idle model put to sleep<animate attributeName="opacity" values=".25;.25;1;1;.25" keyTimes="0;0.25;0.3;0.94;1" dur="12s" repeatCount="indefinite"/></text>
+<text x="668" y="162" class="lg" opacity=".25">hot    3 → 2   verified   spare replica removed<animate attributeName="opacity" values=".25;.25;1;1;.25" keyTimes="0;0.45;0.5;0.94;1" dur="12s" repeatCount="indefinite"/></text>
+<text x="668" y="184" class="lg" opacity=".25">batch  0 → 2   verified   two A100s handed to Kueue<animate attributeName="opacity" values=".25;.25;1;1;.25" keyTimes="0;0.62;0.67;0.94;1" dur="12s" repeatCount="indefinite"/></text>
+<text x="668" y="210" class="k" opacity="0"> </text>
+<g transform="translate(668,222)"><rect width="102" height="92" rx="10" fill="url(#serve)" stroke="none"/><text x="10" y="70" class="tn">hot</text><text x="10" y="84" class="ts">llm-d pool</text></g><g transform="translate(782,222)"><rect width="102" height="92" rx="10" fill="url(#serve)" stroke="none"/><text x="10" y="70" class="tn">hot</text><text x="10" y="84" class="ts">llm-d pool</text></g><g transform="translate(896,222)"><rect width="102" height="92" rx="10" fill="url(#serve)" stroke="none"/><text x="10" y="70" class="tn">hot</text><text x="10" y="84" class="ts">llm-d pool</text><g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.45;0.51;0.94;1" dur="12s" repeatCount="indefinite"/><rect width="102" height="92" rx="10" fill="#0D0F17"/><rect width="102" height="92" rx="10" fill="url(#dots)" stroke="#3EE0CF" stroke-width="2"/><text x="10" y="70" class="tn">batch</text><text x="10" y="84" class="ts">Kueue</text></g></g><g transform="translate(1010,222)"><rect width="102" height="92" rx="10" fill="url(#serve)" stroke="none"/><text x="10" y="70" class="tn">tail-b</text><text x="10" y="84" class="ts">no traffic</text><g opacity="0"><animate attributeName="opacity" values="0;0;1;1;0" keyTimes="0;0.25;0.31;0.94;1" dur="12s" repeatCount="indefinite"/><rect width="102" height="92" rx="10" fill="#0D0F17"/><rect width="102" height="92" rx="10" fill="url(#dots)" stroke="#3EE0CF" stroke-width="2"/><text x="10" y="70" class="tn">batch</text><text x="10" y="84" class="ts">Kueue</text></g></g><g transform="translate(668,326)"><rect width="102" height="92" rx="10" fill="url(#serve)" stroke="none"/><text x="10" y="70" class="tn">mid</text><text x="10" y="84" class="ts">1 client</text></g><g transform="translate(782,326)"><rect width="102" height="92" rx="10" fill="url(#serve)" stroke="none"/><text x="10" y="70" class="tn">tail-a</text><text x="10" y="84" class="ts">bursts</text></g><g transform="translate(896,326)"><rect width="102" height="92" rx="10" fill="url(#dots)" stroke="#B98A2E"/><text x="10" y="70" class="tn">batch</text><text x="10" y="84" class="ts">Kueue</text></g><g transform="translate(1010,326)"><rect width="102" height="92" rx="10" fill="url(#dots)" stroke="#B98A2E"/><text x="10" y="70" class="tn">batch</text><text x="10" y="84" class="ts">Kueue</text></g>
+<path d="M641 448H1143" stroke="#1E2231"/>
+<text x="668" y="490" class="n" fill="url(#grad)" style="fill:url(#grad)">3 of 3</text><text x="668" y="512" class="k">changes verified</text>
+<text x="812" y="490" class="n">2</text><text x="812" y="512" class="k">A100s to batch</text>
+<text x="960" y="490" class="n">0.25 s</text><text x="960" y="512" class="k">p95, target 1.0 s</text>
+<text x="1120" y="582" text-anchor="end" class="k">recorded run · lab cluster · simulated GPUs</text>
+</svg>
