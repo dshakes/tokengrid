@@ -42,13 +42,22 @@ pub struct Change {
     pub proposed: Option<usize>,
     /// Peak output tokens per second over any five-minute step.
     pub peak_tokens_per_sec: f64,
-    /// Tokens per second expected over the forecast horizon; sizing uses this when present.
+    /// Tokens per second expected over the forecast horizon; sizing uses this when
+    /// present, plus `learned_margin_tokens_per_sec`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forecast_tokens_per_sec: Option<f64>,
     /// The same without the latest step's own demand: what is still to come. Decides
     /// whether a model that is asleep is woken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ahead_tokens_per_sec: Option<f64>,
+    /// The season found in this model's history; absent when given by flag or
+    /// none was found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learned_season_secs: Option<i64>,
+    /// Added to the forecast when sizing, in place of the headroom: what covers
+    /// the chosen share of this model's past under-forecasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learned_margin_tokens_per_sec: Option<f64>,
     /// Measured output tokens per second per GPU at the latency target.
     pub capacity_tokens_per_sec: Option<f64>,
 }
@@ -74,6 +83,8 @@ pub fn advise(samples: &[Sample], curves: &[Curve], headroom: f64) -> Advice {
 /// As [`advise`], sizing on the forecast for the next horizon instead of the
 /// window's peak. A model with nothing expected is a sleep candidate; a model
 /// that is asleep with demand expected is woken, to one replica when unmeasured.
+/// A learned margin replaces `headroom` for that model; it never turns an empty
+/// forecast into demand.
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn advise_with(
@@ -121,10 +132,21 @@ pub fn advise_with(
         let peak = by_step.values().copied().fold(0.0, f64::max) / STEP_SECS as f64;
         let cap = capacity.get(key).copied();
         #[allow(clippy::cast_precision_loss)]
-        let expected = forecast
-            .and_then(|f| f.peak(by_step, first, latest))
-            .map(|p| p / STEP_SECS as f64);
+        let learned = forecast.map(|f| (f, f.learn(by_step, first, latest)));
+        let project = |floor| {
+            let (f, l) = learned?;
+            f.project(by_step, first, latest, l.season_secs?, floor)
+                .map(|p| p / STEP_SECS as f64)
+        };
+        let expected = project(true);
         let demand = expected.unwrap_or(peak);
+        let margin = learned
+            .and_then(|(_, l)| l.margin)
+            .map(|m| m / STEP_SECS as f64);
+        let sized = match margin {
+            Some(m) => demand + m,
+            None => demand * (1.0 + headroom),
+        };
         let (action, proposed) = match cap {
             _ if demand <= 0.0 => (Action::Sleep, Some(0)),
             None | Some(None) if current == 0 => (Action::Wake, Some(1)),
@@ -133,7 +155,7 @@ pub fn advise_with(
             Some(Some(c)) if c <= 0.0 => (Action::CannotMeetTarget, None),
             Some(Some(c)) => {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let need = ((demand * (1.0 + headroom) / c).ceil() as usize).max(1);
+                let need = ((sized / c).ceil() as usize).max(1);
                 let action = match need.cmp(&current) {
                     _ if current == 0 => Action::Wake,
                     std::cmp::Ordering::Less => Action::ScaleDown,
@@ -161,10 +183,9 @@ pub fn advise_with(
             proposed,
             peak_tokens_per_sec: peak,
             forecast_tokens_per_sec: expected,
-            #[allow(clippy::cast_precision_loss)]
-            ahead_tokens_per_sec: forecast
-                .and_then(|f| f.ahead(by_step, first, latest))
-                .map(|p| p / STEP_SECS as f64),
+            ahead_tokens_per_sec: project(false),
+            learned_season_secs: learned.and_then(|(_, l)| l.season_secs.filter(|_| l.detected)),
+            learned_margin_tokens_per_sec: margin,
             capacity_tokens_per_sec: cap.flatten(),
         });
     }
@@ -269,7 +290,8 @@ mod tests {
     fn a_model_with_a_burst_due_sleeps_until_just_before_it() {
         const F: Forecast = Forecast {
             horizon_secs: 600,
-            season_secs: 3600,
+            season_secs: Some(3600),
+            quantile: 0.95,
         };
         // One GPU, hourly burst at 600 s. No curve: the model is unmeasured.
         let run = |until: i64, asleep_from: i64| -> Vec<Sample> {
@@ -296,6 +318,32 @@ mod tests {
             vec!["tail-g0"],
             "the last pods seen name the workload"
         );
+    }
+
+    #[test]
+    fn a_learned_margin_replaces_the_headroom_and_is_reported() {
+        let f = Forecast {
+            horizon_secs: 600,
+            season_secs: None,
+            quantile: 0.95,
+        };
+        // 100 tokens/s every 40 minutes, always expected: nothing to add.
+        let s: Vec<Sample> = (0..100)
+            .map(|k| {
+                let tokens = if k % 8 == 0 { 30_000.0 } else { 300.0 };
+                sample(k * 300, "g0", "m", tokens)
+            })
+            .collect();
+        let a = advise_with(&s, &[curve("m", Some(110.0))], 0.5, Some(f));
+        let c = find(&a, "m");
+        assert_eq!(c.learned_season_secs, Some(2400));
+        assert_eq!(c.learned_margin_tokens_per_sec, Some(0.0));
+        // 50% headroom would have asked for two GPUs on the burst step.
+        let due = advise_with(&s[..97], &[curve("m", Some(110.0))], 0.5, Some(f));
+        assert_eq!(find(&due, "m").proposed, Some(1));
+        let fixed = Forecast { quantile: 0.0, ..f };
+        let due = advise_with(&s[..97], &[curve("m", Some(110.0))], 0.5, Some(fixed));
+        assert_eq!(find(&due, "m").proposed, Some(2));
     }
 
     #[test]

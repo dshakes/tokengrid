@@ -75,8 +75,20 @@ struct Cli {
     #[arg(long, global = true, requires = "forecast_mins", requires = "advise")]
     backtest: bool,
     /// The period demand repeats on, in minutes: 1440 for a day, 10080 for a week.
-    #[arg(long, global = true, default_value_t = 1440)]
-    season_mins: i64,
+    /// Learned from each model's history when not given.
+    #[arg(long, global = true)]
+    season_mins: Option<i64>,
+    /// With `--forecast-mins`: the share of past under-forecasts the learned margin
+    /// covers. It replaces `--headroom` for a model with enough history; 0 turns it off.
+    #[arg(long, global = true, default_value_t = 0.95, value_parser = quantile)]
+    forecast_quantile: f64,
+}
+
+fn quantile(s: &str) -> Result<f64, String> {
+    s.parse()
+        .ok()
+        .filter(|q| (0.0..1.0).contains(q))
+        .ok_or_else(|| "must be at least 0 and below 1".to_owned())
 }
 
 /// What every command that changes the cluster needs.
@@ -1369,7 +1381,8 @@ fn limits(cli: &Cli) -> agent::Limits {
 fn forecast(cli: &Cli) -> Option<Forecast> {
     cli.forecast_mins.map(|m| Forecast {
         horizon_secs: m * 60,
-        season_secs: cli.season_mins * 60,
+        season_secs: cli.season_mins.map(|m| m * 60),
+        quantile: cli.forecast_quantile,
     })
 }
 
@@ -2294,8 +2307,16 @@ async fn run(cli: &Cli) -> Result<u8> {
     if let Some(dir) = &cli.advise {
         let curves = curve::load_dir(dir)?;
         if let Some(f) = forecast(cli).filter(|_| cli.backtest) {
-            let r = replay::backtest(&samples, &curves, cli.headroom, f);
-            println!("{}", serde_json::to_string_pretty(&r)?);
+            // The old policy beside it: a fixed season (a day unless given) and headroom.
+            let fixed = Forecast {
+                season_secs: f.season_secs.or(Some(86_400)),
+                quantile: 0.0,
+                ..f
+            };
+            let (r, old) = replay::compare(&samples, &curves, cli.headroom, f, fixed);
+            let mut out = serde_json::to_value(&r)?;
+            out["fixed"] = serde_json::to_value(&old)?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
             return Ok(code(r.regressions == 0, 4));
         }
         if cli.agent {

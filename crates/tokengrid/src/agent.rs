@@ -1068,7 +1068,8 @@ mod tests {
             light: 0.3,
             forecast: Some(Forecast {
                 horizon_secs: 600,
-                season_secs: 3600,
+                season_secs: Some(3600),
+                quantile: 0.95,
             }),
         };
         let api = MockHttpClient::new();
