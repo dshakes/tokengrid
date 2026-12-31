@@ -33,12 +33,15 @@ pub struct Change {
     pub model: String,
     pub gpu_type: String,
     pub action: Action,
-    /// GPUs held at the latest observed step.
+    /// Replicas running at the latest observed step.
     pub current: usize,
+    /// GPUs one replica holds. Found on real GPUs: a replica spanning two was counted as two.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub gpus_per_replica: usize,
     /// Pods holding those GPUs, or the last ones that did when the model is
     /// asleep; stage 3 resolves the workload from these.
     pub pods: Vec<String>,
-    /// GPUs needed for peak demand plus headroom. `None` when not computable.
+    /// Replicas needed for peak demand plus headroom. `None` when not computable.
     pub proposed: Option<usize>,
     /// Peak output tokens per second over any five-minute step.
     pub peak_tokens_per_sec: f64,
@@ -58,9 +61,21 @@ pub struct Change {
     /// the chosen share of this model's past under-forecasts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub learned_margin_tokens_per_sec: Option<f64>,
-    /// Measured output tokens per second per GPU at the latency target.
+    /// Measured output tokens per second per replica at the latency target.
     pub capacity_tokens_per_sec: Option<f64>,
 }
+
+fn one() -> usize {
+    1
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_one(n: &usize) -> bool {
+    *n == 1
+}
+
+/// A step, the pods seen at it and the GPUs they held.
+type Seen<'a> = (i64, BTreeSet<&'a str>, BTreeSet<&'a str>);
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Advice {
@@ -96,24 +111,23 @@ pub fn advise_with(
 ) -> Advice {
     let latest = samples.iter().map(|s| s.ts).max().unwrap_or(0);
     let first = samples.iter().map(|s| s.ts).min().unwrap_or(0);
-    let mut last_pods: BTreeMap<(&str, &str), (i64, BTreeSet<&str>)> = BTreeMap::new();
+    // The pods of the last step a model was seen at, and the GPUs they held then.
+    let mut last_pods: BTreeMap<(&str, &str), Seen> = BTreeMap::new();
     let mut tokens: BTreeMap<(&str, &str), HashMap<i64, f64>> = BTreeMap::new();
-    let mut gpus_now: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
     let mut pods_now: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
     for s in samples.iter().filter(|s| !s.model.is_empty()) {
         let key = (s.model.as_str(), s.gpu_type.as_str());
         *tokens.entry(key).or_default().entry(s.ts).or_default() += s.tokens;
-        let held = gpus_now.entry(key).or_default();
         if s.ts == latest {
-            held.insert(s.gpu.as_str());
             pods_now.entry(key).or_default().insert(s.pod.as_str());
         }
         let last = last_pods.entry(key).or_default();
         if s.ts > last.0 {
-            *last = (s.ts, BTreeSet::new());
+            *last = (s.ts, BTreeSet::new(), BTreeSet::new());
         }
         if s.ts == last.0 {
             last.1.insert(s.pod.as_str());
+            last.2.insert(s.gpu.as_str());
         }
     }
     let capacity: HashMap<(&str, &str), Option<f64>> = curves
@@ -129,7 +143,10 @@ pub fn advise_with(
     let mut changes = Vec::new();
     let mut freed = 0_i64;
     for (key, by_step) in &tokens {
-        let current = gpus_now.get(key).map_or(0, BTreeSet::len);
+        let current = pods_now.get(key).map_or(0, BTreeSet::len);
+        let per = last_pods
+            .get(key)
+            .map_or(1, |p| p.2.len().div_ceil(p.1.len().max(1)).max(1));
         let peak = by_step.values().copied().fold(0.0, f64::max) / STEP_SECS as f64;
         let cap = capacity.get(key).copied();
         #[allow(clippy::cast_precision_loss)]
@@ -167,18 +184,19 @@ pub fn advise_with(
             }
         };
         if let Some(p) = proposed {
-            freed +=
-                i64::try_from(current).unwrap_or(i64::MAX) - i64::try_from(p).unwrap_or(i64::MAX);
+            let n = |v: usize| i64::try_from(v).unwrap_or(i64::MAX);
+            freed += (n(current) - n(p)).saturating_mul(n(per));
         }
         changes.push(Change {
             model: key.0.to_owned(),
             gpu_type: key.1.to_owned(),
             action,
             current,
+            gpus_per_replica: per,
             pods: last_pods
                 .get(key)
                 .into_iter()
-                .flat_map(|(_, pods)| pods)
+                .flat_map(|(_, pods, _)| pods)
                 .map(|p| (*p).to_owned())
                 .collect(),
             proposed,
@@ -348,6 +366,17 @@ mod tests {
         let fixed = Forecast { quantile: 0.0, ..f };
         let due = advise_with(&s[..97], &[curve("m", Some(110.0))], 0.5, Some(fixed));
         assert_eq!(find(&due, "m").proposed, Some(2));
+    }
+
+    #[test]
+    fn a_replica_spanning_two_gpus_is_one_replica() {
+        let mut s = vec![sample(0, "g0", "m", 60_000.0), sample(0, "g1", "m", 0.0)];
+        s[1].pod = s[0].pod.clone();
+        let a = advise(&s, &[curve("m", Some(100.0))], 0.2);
+        let c = find(&a, "m");
+        // 200 tokens/s plus headroom against 100 per replica: three replicas, six GPUs.
+        assert_eq!((c.current, c.gpus_per_replica, c.proposed), (1, 2, Some(3)));
+        assert_eq!(a.gpus_freed, -4);
     }
 
     #[test]

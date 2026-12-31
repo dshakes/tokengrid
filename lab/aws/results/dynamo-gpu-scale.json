@@ -1,0 +1,34 @@
+{
+  "ok": true,
+  "namespace": "lab",
+  "events": [
+    {
+      "event": "proposed",
+      "step": {
+        "target": "dgd/vllm-agg/VllmDecodeWorker",
+        "model": "dgd/vllm-agg/VllmDecodeWorker",
+        "from": 1,
+        "to": 2
+      }
+    },
+    {
+      "event": "applied",
+      "step": {
+        "target": "dgd/vllm-agg/VllmDecodeWorker",
+        "model": "dgd/vllm-agg/VllmDecodeWorker",
+        "from": 1,
+        "to": 2
+      }
+    },
+    {
+      "event": "verified",
+      "step": {
+        "target": "dgd/vllm-agg/VllmDecodeWorker",
+        "model": "dgd/vllm-agg/VllmDecodeWorker",
+        "from": 1,
+        "to": 2
+      }
+    }
+  ],
+  "stale": []
+}

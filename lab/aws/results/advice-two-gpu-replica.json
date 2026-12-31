@@ -1,0 +1,34 @@
+{
+  "headroom": 0.2,
+  "changes": [
+    {
+      "model": "lab/big",
+      "gpu_type": "NVIDIA A10G",
+      "action": "scale_up",
+      "current": 1,
+      "pods": [
+        "big-6676d7b9c-rwlqc"
+      ],
+      "proposed": 2,
+      "peak_tokens_per_sec": 1170.9368421052632,
+      "capacity_tokens_per_sec": 850.1300873203415
+    },
+    {
+      "model": "lab/big-tp2",
+      "gpu_type": "NVIDIA A10G",
+      "action": "scale_up",
+      "current": 1,
+      "gpus_per_replica": 2,
+      "pods": [
+        "big-tp2-848775bbdd-jmbc6"
+      ],
+      "proposed": 2,
+      "peak_tokens_per_sec": 1217.9649122807016,
+      "capacity_tokens_per_sec": 991.3982673571587
+    }
+  ],
+  "gpus_freed": -3,
+  "gpus": {
+    "NVIDIA A10G": 4
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "ok": true,
+  "namespace": "lab",
+  "events": [
+    {
+      "event": "proposed",
+      "step": {
+        "target": "big-tp2",
+        "model": "lab/big-tp2",
+        "from": 1,
+        "to": 2
+      }
+    },
+    {
+      "event": "applied",
+      "step": {
+        "target": "big-tp2",
+        "model": "lab/big-tp2",
+        "from": 1,
+        "to": 2
+      }
+    },
+    {
+      "event": "verified",
+      "step": {
+        "target": "big-tp2",
+        "model": "lab/big-tp2",
+        "from": 1,
+        "to": 2
+      }
+    }
+  ],
+  "stale": []
+}

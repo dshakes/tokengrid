@@ -310,6 +310,7 @@ mod tests {
                 gpu_type: "A100".into(),
                 action: Action::ScaleDown,
                 current,
+                gpus_per_replica: 1,
                 pods: vec![],
                 proposed: Some(proposed),
                 peak_tokens_per_sec: 0.0,

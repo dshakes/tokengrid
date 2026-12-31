@@ -8,8 +8,8 @@
  [
   "Measure",
   "Capacity curve per model and GPU type",
-  "lab; real vLLM on an A10G and a T4 on AWS",
-  "Larger models and multi-GPU replicas"
+  "lab; real vLLM on an A10G and a T4 on AWS; Qwen2.5 7B on one A10G and as one replica across two A10Gs",
+  "Models that need more than one node"
  ],
  [
   "Advise",
@@ -20,8 +20,8 @@
  [
   "Act on GPUs",
   "Replicas, sleep and wake, Kueue quota, llm-d scorer weights, Dynamo service replicas, HPA and KEDA bounds; a fast path between cycles for queues and wake-on-request; verify and roll back",
-  "lab, CI; Dynamo against the real 1.4.2 operator with its mocker engine; the fast path, an HPA floor and a KEDA 2.21.2 floor live in the lab; sleep, wake and a rollback on real GPUs on AWS",
-  "Dynamo serving on GPUs"
+  "lab, CI; Dynamo against the real 1.4.2 operator with its mocker engine; the fast path, an HPA floor and a KEDA 2.21.2 floor live in the lab; sleep, wake and a rollback on real GPUs on AWS; a Dynamo vLLM worker scaled 1 to 2 on real GPUs; a two-GPU replica scaled 1 to 2",
+  "Dynamo's disaggregated prefill and decode on GPUs"
  ],
  [
   "Providers",

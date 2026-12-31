@@ -112,5 +112,11 @@
   "A loop kept acting when it could not record.",
   "The fleet loop and the fast path printed a journal error and carried on changing the cluster; with the journal on a network that is no longer a rare disk fault.",
   "The record is printed first, and a failed append puts the loop into dry runs."
+ ],
+ [
+  "Found on real GPUs",
+  "A replica on two GPUs was counted as two replicas.",
+  "Replicas were counted by the GPUs a model held. With tensor parallelism across two A10Gs, a model that needed a second replica was told to keep what it had.",
+  "Replicas are counted by pod, the advice carries GPUs per replica, and placement takes that many GPUs from the pool for each one."
  ]
 ]

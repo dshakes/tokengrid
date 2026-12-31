@@ -66,8 +66,11 @@ type Slot<'a> = (&'a str, &'a str, &'a str);
 struct Candidate<'a> {
     slot: Slot<'a>,
     capacity: f64,
+    /// Per replica: the GPU price times the GPUs one replica holds.
     price: f64,
     held: usize,
+    /// GPUs one replica holds.
+    gpus: usize,
 }
 
 /// A re-placeable model with demand, in tokens per second without headroom.
@@ -108,7 +111,8 @@ fn exact<'a>(
                 bail!("price {} of {} is not usable", c.price, c.slot.2);
             }
             let site = (c.slot.0, c.slot.2);
-            let room = gpus(site)?;
+            let each = i32::try_from(c.gpus.max(1)).context("too many GPUs in one replica")?;
+            let room = gpus(site)? / each;
             // A free GPU would otherwise be handed out without limit.
             let cost = c.price.max(1e-6);
             // Replicas already running are a hair cheaper than new ones, so
@@ -116,7 +120,7 @@ fn exact<'a>(
             let held = i32::try_from(c.held).unwrap_or(room).min(room);
             for (most, cost) in [(held, cost * (1.0 - 1e-6)), (room, cost)] {
                 let var = problem.add_integer_var(cost, (0.0, f64::from(most)));
-                sites.entry(site).or_default().push((var, 1.0));
+                sites.entry(site).or_default().push((var, f64::from(each)));
                 own.push((c.slot.0, var, c.capacity));
                 vars.push((c.slot, var));
             }
@@ -210,7 +214,8 @@ fn solve(
     let first = samples.iter().map(|s| s.ts).min().unwrap_or(0);
     let mut series: BTreeMap<&str, HashMap<i64, f64>> = BTreeMap::new();
     let mut held: BTreeMap<Slot, BTreeSet<&str>> = BTreeMap::new();
-    let mut pods: BTreeMap<Slot, (i64, BTreeSet<&str>)> = BTreeMap::new();
+    // The pods of the last step a slot was seen at, and the GPUs they held then.
+    let mut pods: BTreeMap<Slot, (i64, BTreeSet<&str>, BTreeSet<&str>)> = BTreeMap::new();
     let mut inventory: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
     let mut free: BTreeMap<(&str, &str), usize> = BTreeMap::new();
     for s in samples {
@@ -236,10 +241,11 @@ fn solve(
         }
         let last = pods.entry(slot).or_default();
         if s.ts > last.0 {
-            *last = (s.ts, BTreeSet::new());
+            *last = (s.ts, BTreeSet::new(), BTreeSet::new());
         }
         if s.ts == last.0 {
             last.1.insert(split(&s.pod).1);
+            last.2.insert(&s.gpu);
         }
     }
     let capacity = |slot: &Slot| {
@@ -249,7 +255,14 @@ fn solve(
             .and_then(|c| c.capacity_tokens_per_sec)
             .filter(|c| *c > 0.0)
     };
-    let price = |gpu_type: &str| prices.get(gpu_type).copied().unwrap_or(1.0);
+    // GPUs one replica holds, and replicas running now. Found on real GPUs: a replica
+    // spanning two GPUs was counted as two.
+    let per = |slot: &Slot| {
+        pods.get(slot)
+            .map_or(1, |p| p.2.len().div_ceil(p.1.len().max(1)).max(1))
+    };
+    let running = |slot: &Slot| held[slot].len() / per(slot);
+    let price = |slot: &Slot| prices.get(slot.2).copied().unwrap_or(1.0) * per(slot) as f64;
     let demand = |model: &str| {
         let by_step = &series[model];
         let peak = by_step.values().copied().fold(0.0, f64::max);
@@ -286,8 +299,9 @@ fn solve(
                     Some(Candidate {
                         slot: *s,
                         capacity: capacity(s)?,
-                        price: price(s.2),
-                        held: held[s].len(),
+                        price: price(s),
+                        held: running(s),
+                        gpus: per(s),
                     })
                 })
                 .collect(),
@@ -304,7 +318,7 @@ fn solve(
             proposed.extend(ranked.into_iter().map(|s| (s, None)));
             continue;
         }
-        let per_token = |s: &Slot| capacity(s).map_or(f64::MAX, |c| price(s.2) / c);
+        let per_token = |s: &Slot| capacity(s).map_or(f64::MAX, |c| price(s) / c);
         ranked.sort_by(|a, b| {
             per_token(a)
                 .total_cmp(&per_token(b))
@@ -317,13 +331,13 @@ fn solve(
             let n = match capacity(&slot) {
                 Some(c) if left > 1e-9 => {
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let n = ((left / c).ceil() as usize).min(*room);
+                    let n = ((left / c).ceil() as usize).min(*room / per(&slot));
                     left -= n as f64 * c;
                     n
                 }
                 _ => 0,
             };
-            *room -= n;
+            *room -= n * per(&slot);
             proposed.insert(slot, Some(n));
         }
         if left > 1e-9 {
@@ -356,12 +370,12 @@ fn solve(
             let Some(slot) = ranked.iter().find(|s| {
                 s.0 != worst
                     && capacity(s).is_some()
-                    && free.get(&(s.0, s.2)).is_some_and(|r| *r > 0)
+                    && free.get(&(s.0, s.2)).is_some_and(|r| *r >= per(s))
             }) else {
                 uncovered.insert((*model).to_owned(), short);
                 break;
             };
-            *free.entry((slot.0, slot.2)).or_default() -= 1;
+            *free.entry((slot.0, slot.2)).or_default() -= per(slot);
             let n = proposed.entry(*slot).or_insert(Some(0));
             *n = Some(n.unwrap_or(0) + 1);
         }
@@ -381,8 +395,8 @@ fn solve(
                 let (mut greedy_cost, mut exact_cost) = (0.0, 0.0);
                 for (slot, n) in &proposed {
                     if let Some(n) = n {
-                        greedy_cost += *n as f64 * price(slot.2);
-                        exact_cost += count(slot) as f64 * price(slot.2);
+                        greedy_cost += *n as f64 * price(slot);
+                        exact_cost += count(slot) as f64 * price(slot);
                     }
                 }
                 // Greedy's own choice stands when it is already optimal.
@@ -413,7 +427,7 @@ fn solve(
     let demands: HashMap<&str, f64> = order.into_iter().collect();
     for (slot, to) in &proposed {
         let (cluster, model, gpu_type) = *slot;
-        let current = held[slot].len();
+        let current = running(slot);
         let d = demands[model];
         let action = match to {
             None => Action::Unmeasured,
@@ -426,8 +440,8 @@ fn solve(
             },
         };
         let planned = to.unwrap_or(current);
-        out.hourly_cost_now += current as f64 * price(gpu_type);
-        out.hourly_cost_placed += planned as f64 * price(gpu_type);
+        out.hourly_cost_now += current as f64 * price(slot);
+        out.hourly_cost_placed += planned as f64 * price(slot);
         let advice = out
             .clusters
             .entry(cluster.to_owned())
@@ -441,13 +455,15 @@ fn solve(
                     .map(|((_, t), gpus)| ((*t).to_owned(), gpus.len()))
                     .collect(),
             });
-        advice.gpus_freed +=
-            i64::try_from(current).unwrap_or(0) - i64::try_from(planned).unwrap_or(0);
+        advice.gpus_freed += (i64::try_from(current).unwrap_or(0)
+            - i64::try_from(planned).unwrap_or(0))
+            * i64::try_from(per(slot)).unwrap_or(1);
         advice.changes.push(Change {
             model: model.to_owned(),
             gpu_type: gpu_type.to_owned(),
             action,
             current,
+            gpus_per_replica: per(slot),
             pods: pods[slot].1.iter().map(|p| (*p).to_owned()).collect(),
             proposed: *to,
             peak_tokens_per_sec: d,
@@ -518,6 +534,39 @@ mod tests {
             .find(|c| c.model == model && c.gpu_type == gpu_type)
             .unwrap();
         (c.current, c.proposed)
+    }
+
+    #[test]
+    fn a_replica_spanning_two_gpus_takes_two_from_the_pool() {
+        // One replica on two A100s serving 150 tokens/s; 100 per replica; two idle GPUs.
+        let mut s = vec![
+            sample("a0", "A100", "m", 45_000.0),
+            sample("a1", "A100", "m", 0.0),
+            sample("a2", "A100", "", 0.0),
+            sample("a3", "A100", "", 0.0),
+            sample("a4", "A100", "", 0.0),
+        ];
+        s[1].pod = s[0].pod.clone();
+        let prices = [("A100".to_owned(), 2.0)].into();
+        for solver in [false, true] {
+            let p = solve(
+                &s,
+                &[curve("m", "A100", 100.0)],
+                &prices,
+                0.0,
+                None,
+                false,
+                solver,
+            );
+            // Two replicas, four GPUs; the fifth GPU cannot hold half a replica.
+            assert_eq!(to(&p, "", "m", "A100"), (1, Some(2)), "solver {solver}");
+            let a = &p.clusters[""];
+            assert_eq!((a.changes[0].gpus_per_replica, a.gpus_freed), (2, -2));
+            assert!(
+                (p.hourly_cost_now - 4.0).abs() < 1e-9 && (p.hourly_cost_placed - 8.0).abs() < 1e-9
+            );
+            assert!(p.unplaced.is_empty());
+        }
     }
 
     #[test]

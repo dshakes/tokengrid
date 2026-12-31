@@ -653,6 +653,7 @@ async fn plan(
                     .iter()
                     .find(|s| s.model == c.model)
                     .map_or(held, |s| usize::try_from(s.to).unwrap_or(held))
+                    * c.gpus_per_replica
             })
             .sum();
         let target = format!("clusterqueue/{target}");
@@ -1534,7 +1535,7 @@ async fn start(
         let measured = c
             .capacity_tokens_per_sec
             .map_or("not measured".to_owned(), |v| {
-                format!("{v:.0} tokens/s per GPU")
+                format!("{v:.0} tokens/s per replica")
             });
         println!(
             "  {:<28}{:<26}{:>5}  {measured}",
