@@ -9,8 +9,10 @@ set -eu
 cd "$(dirname "$0")/.."
 export KUBECONFIG="$PWD/lab/.kubeconfig"
 WAIT="${WAIT:-600}"
+# Most steps write to a file and check it quietly: on failure, show the newest one.
 kubectl -n lab port-forward deploy/prometheus 19090:9090 >/dev/null 2>&1 &
-PF=$!; trap 'kill $PF 2>/dev/null' EXIT
+PF=$!
+trap 'c=$?; kill $PF 2>/dev/null; [ "$c" = 0 ] || { f=$(ls -t lab/.cache/*.json lab/.cache/*.txt lab/.cache/*.jsonl 2>/dev/null | head -1); echo "e2e.sh failed (exit $c); newest output: $f" >&2; tail -c 2500 "$f" >&2; }' EXIT
 mkdir -p lab/.cache
 # Count only steps in which the load generator was already running: wait until the hot
 # model is serving, then one full five-minute lookback, before the window that is read.
