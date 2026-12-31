@@ -126,6 +126,10 @@ impl Remote {
             .name("tokengrid")
             .connection_timeout(TIMEOUT)
             .require_tls(at.server.tls_required());
+        // A private certificate authority, for servers whose certificate the system does not trust.
+        if let Ok(ca) = std::env::var("NATS_CA") {
+            options = options.add_root_certificates(ca.into());
+        }
         if let Ok(path) = std::env::var("NATS_CREDS") {
             options = options
                 .credentials_file(&path)

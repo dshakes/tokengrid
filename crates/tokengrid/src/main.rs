@@ -62,7 +62,7 @@ struct Cli {
     #[arg(long, global = true)]
     curves: Option<PathBuf>,
     /// Append what was proposed and done to this hash-chained file, or to
-    /// `nats://host:4222/<stream>` (auth: `NATS_CREDS` or `NATS_TOKEN`).
+    /// `nats://host:4222/<stream>` (auth: `NATS_CREDS` or `NATS_TOKEN`; `NATS_CA` for a private certificate authority).
     #[arg(long, global = true)]
     journal: Option<PathBuf>,
     /// Copies of a `nats://` journal stream created by this run; 3 in production.
