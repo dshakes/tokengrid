@@ -7,12 +7,16 @@
 # Needs `lab/xc.sh up` and `lab/xc.sh run` done, ANTHROPIC_API_KEY set, and the image in the
 # east cluster: docker build -t $IMAGE .. && kind load docker-image $IMAGE --name decision-lab
 # `lab/hub.sh down` removes it from both clusters.
+# To run the published release with a goal that needs a write (cover for losing a cluster):
+#   IMAGE=ghcr.io/dshakes/tokengrid:v0.0.1 CHART=oci://ghcr.io/dshakes/charts/tokengrid \
+#   CHART_VERSION=0.0.1 COVER=1 lab/hub.sh
 set -eu
 cd "$(dirname "$0")"
 IMAGE="${IMAGE:-ghcr.io/dshakes/tokengrid:dev}"
 OUT=.cache/hub; mkdir -p "$OUT"
 E="kubectl --kubeconfig $PWD/.kubeconfig -n lab"; W="kubectl --kubeconfig $PWD/.kubeconfig-west -n lab"
-chart() { helm template tokengrid ../deploy/chart -n lab --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" "$@"; }
+CHART="${CHART:-../deploy/chart}"
+chart() { helm template tokengrid "$CHART" ${CHART_VERSION:+--version "$CHART_VERSION"} -n lab --set image.repository="${IMAGE%:*}" --set image.tag="${IMAGE##*:}" "$@"; }
 rbac() { python3 -c 'import sys; print("\n---\n".join(d for d in sys.stdin.read().split("\n---\n") if "\nkind: Deployment" not in d))'; }
 if [ "${1:-}" = down ]; then
   chart | $E delete --ignore-not-found -f - >/dev/null
@@ -45,12 +49,18 @@ put configmap tokengrid-prices --from-file=prices.json=.cache/xc/prices.json
 
 $E delete deploy/tokengrid --ignore-not-found >/dev/null   # a fresh pod, so a fresh journal
 $E wait --for=delete pod -l app=tokengrid --timeout=90s >/dev/null
-chart --set-string goal="Serve lab/xc where a token is cheapest. Touch only lab/xc and its gateway weights." \
+GOAL="Serve lab/xc where a token is cheapest. Touch only lab/xc and its gateway weights."
+ARGS="--hours=2,--settle=20"
+if [ -n "${COVER:-}" ]; then
+  GOAL="Keep lab/xc servable if either cluster is lost, at the lowest cost. Apply the plan. Touch only lab/xc and its gateway weights."
+  ARGS="--hours=2,--settle=20,--survive-loss"
+fi
+chart --set-string goal="$GOAL" \
   --set approve=true --set interval=3600 --set curves.configMap=tokengrid-curves \
   --set fleet.kubeconfigSecret=tokengrid-clusters --set fleet.pricesConfigMap=tokengrid-prices \
   --set 'fleet.clusters[0].name=east' --set 'fleet.clusters[0].prometheus=http://prometheus:9090' \
   --set 'fleet.clusters[1].name=west' --set 'fleet.clusters[1].prometheus=http://decision-lab-west-worker:30090' \
-  --set fleet.gateway=east:xgw=lab/xc --set 'args={--hours=2,--settle=20}' | $E apply -f - >/dev/null
+  --set fleet.gateway=east:xgw=lab/xc --set "args={$ARGS}" | $E apply -f - >/dev/null
 $E rollout status deploy/tokengrid --timeout=120s >/dev/null
 
 i=0; until $E logs deploy/tokengrid 2>/dev/null | grep -q '^}$'; do
@@ -69,6 +79,8 @@ assert "east:" in seen and "west:" in seen, "the run did not see both clusters"
 assert op["finish"], "the agent did not finish"
 assert not out["dry_run"], "expected a live run"
 assert all(c["outcome"] != "rolled_back" for c in op["changes"]), "a change was rolled back"
+import os
+assert not os.environ.get("COVER") or any(c["outcome"] == "verified" for c in op["changes"]), "expected a verified write"
 print(len(op["changes"]), "changes,", op["turns"], "turns,", op["tokens_used"], "tokens")'
 $E exec deploy/tokengrid -- /tokengrid journal /var/lib/tokengrid/journal.jsonl | tee "$OUT/journal.txt"
 grep -q "^1 entries, chain intact" "$OUT/journal.txt"
