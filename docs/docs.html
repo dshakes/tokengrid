@@ -5,38 +5,41 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tokengrid docs</title>
 <meta name="description" content="Install Tokengrid, run the lab, give the operator agent a goal, and run it in your cluster. Commands, options, targets, the gate, and what each lab script proves.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="site.css">
 <style>
 .docs { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 48px; padding-top: 36px; padding-bottom: 80px; }
 .toc { position: sticky; top: 88px; align-self: start; max-height: calc(100vh - 110px); overflow-y: auto; display: grid; gap: 14px; font-size: .92rem; }
-.toc input { width: 100%; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--ink); font: inherit; }
+.toc input { width: 100%; padding: 9px 12px; border-radius: 3px; border: 1px solid var(--line); background: var(--card); color: var(--ink); font: inherit; }
 .toc nav { display: grid; gap: 2px; }
 .toc b { font: 600 .7rem/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--mute); margin: 12px 0 6px; }
-.toc a { text-decoration: none; color: var(--mute); padding: 5px 10px; border-radius: 8px; border-left: 2px solid transparent; }
+.toc a { text-decoration: none; color: var(--mute); padding: 5px 10px; border-left: 2px solid transparent; }
 .toc a:hover { color: var(--ink); }
-.toc a.on { color: var(--ink); background: var(--card); border-left-color: var(--coral); }
-article { min-width: 0; display: grid; gap: 56px; }
-article section { padding: 0; display: grid; gap: 16px; }
+.toc a.on { color: var(--ink); background: var(--card); border-left-color: var(--accent); }
+article { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 56px; }
+article section { padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; border-top: 0; }
 article h1 { font-size: clamp(2.4rem, 5vw, 3.6rem); }
 article h2 { font-size: clamp(1.6rem, 3vw, 2.1rem); padding-top: 8px; border-top: 1px solid var(--line); padding-top: 28px; }
 article h3 { margin-top: 8px; }
 article p, article li { max-width: 72ch; }
-article ul, article ol { margin: 0; padding-left: 22px; display: grid; gap: 6px; }
-.callout { border-left: 4px solid var(--blue); background: var(--card); border-radius: 0 12px 12px 0; padding: 14px 18px; font-size: .95rem; max-width: 76ch; }
+article ul, article ol { margin: 0; padding-left: 22px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.callout { border-left: 2px solid var(--accent); background: var(--card); border-radius: 0 4px 4px 0; padding: 14px 18px; font-size: .95rem; max-width: 76ch; }
 .callout.warn { border-left-color: var(--coral); }
 td code, th code { white-space: nowrap; }
 td:first-child { font-weight: 500; }
 .hide { display: none !important; }
+.steps { display: grid; gap: 22px; counter-reset: s; }
+.step { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 14px; }
+.step::before { counter-increment: s; content: counter(s, decimal-leading-zero); font: 500 .8rem/2 var(--mono); color: var(--accent); border-top: 1px solid var(--accent); }
+.step > div { display: grid; gap: 8px; min-width: 0; }
+.step p { color: var(--mute); font-size: .95rem; }
+.step h3 { margin: 0; }
 @media (max-width: 900px) { .docs { grid-template-columns: 1fr; gap: 20px; } .toc { position: static; max-height: none; } .toc nav { grid-template-columns: repeat(2, 1fr); } .toc b { grid-column: 1 / -1; } }
 </style>
 </head>
 <body>
 <header class="nav"><div class="wrap">
   <a class="brand" href="./"><i aria-hidden="true"><b></b><b></b><b class="s"></b><b></b><b class="s"></b><b class="b"></b><b class="s"></b><b class="s"></b><b class="c"></b></i>tokengrid</a>
-  <nav><a class="opt" href="./#how">How it works</a><a class="opt" href="./#features">Features</a><a class="opt" href="./#real">What is real</a><a href="architecture.html">Architecture</a><a href="docs.html" aria-current="page">Docs</a><a href="https://github.com/dshakes/tokengrid">GitHub</a></nav>
+  <nav><a class="opt" href="./#how">How it works</a><a class="opt" href="./#gate">Safety</a><a class="opt" href="./#features">Features</a><a class="opt" href="./#real">Status</a><a class="opt2" href="architecture.html">Architecture</a><a href="docs.html" aria-current="page">Docs</a><a class="opt2" href="https://github.com/dshakes/tokengrid">GitHub</a></nav>
   <button class="icon-btn" id="theme" aria-label="Switch between light and dark">◐</button>
 </div></header>
 
@@ -52,7 +55,53 @@ td:first-child { font-weight: 500; }
   <h1>Tokengrid docs</h1>
   <p class="lede">Tokengrid is a decision plane for LLM inference. It reads your fleet's metrics, works out what should run where, and changes the systems you already run: model server replicas, Kueue quotas, llm-d router weights, Dynamo services and gateway routes.</p>
   <div class="callout">Three things hold everywhere. Requests never pass through Tokengrid. Nothing changes without <code>--approve</code>. Every change is verified against your latency target and rolled back on a miss.</div>
-  <div class="callout warn">Pre-alpha. Everything here ran in a lab with simulated GPUs. Nothing has run on real GPUs yet. <a href="./#real">What is real today</a>.</div>
+  <div class="callout warn">Pre-alpha. Nearly everything here ran in a lab with simulated GPUs; one run was made on real GPUs on AWS. <a href="./#real">What is real today</a>.</div>
+</section>
+
+<section id="path" data-group="Start here">
+  <h2>Getting started in five steps</h2>
+  <p>Each step gives a result by itself and none of the first three changes anything. Stop wherever it stops being useful.</p>
+  <div class="steps">
+    <div class="step"><div>
+      <h3>See where your GPU-hours go (read-only, two minutes)</h3>
+      <p>Needs a Rust toolchain and a Prometheus that scrapes the NVIDIA DCGM exporter and vLLM. <code>doctor</code> says exactly what is missing.</p>
+      <div class="codebox"><pre>cargo install --git https://github.com/dshakes/tokengrid tokengrid
+tokengrid doctor --url http://prometheus:9090 --namespace &lt;your models&gt;
+tokengrid prom   --url http://prometheus:9090 --hours 24</pre></div>
+      <p>More: <a href="#install">Install</a>, <a href="#commands">Commands</a>.</p>
+    </div></div>
+    <div class="step"><div>
+      <h3>Try every feature on your laptop (no GPUs)</h3>
+      <p>A kind cluster with simulated GPUs, the llm-d router, Kueue, a LiteLLM gateway and Prometheus. Needs Docker, kind, kubectl, helm and uv.</p>
+      <div class="codebox"><pre>git clone https://github.com/dshakes/tokengrid && cd tokengrid
+lab/up.sh
+kubectl -n lab port-forward deploy/prometheus 19090:9090 &
+cargo run --release -- start --url http://127.0.0.1:19090 --namespace lab</pre></div>
+      <p>More: <a href="#quickstart">Quick start</a>, <a href="#lab">what each lab script proves</a>.</p>
+    </div></div>
+    <div class="step"><div>
+      <h3>Install it in your cluster, proposing only</h3>
+      <p>The chart gives it the least access it can work with: it cannot delete, create pods or read Secrets. As installed it writes plans and changes nothing.</p>
+      <div class="codebox"><pre>helm -n &lt;your models&gt; install tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.1 \
+  --set prometheus=http://prometheus:9090</pre></div>
+      <p>More: <a href="#deploy">Run it in the cluster</a>.</p>
+    </div></div>
+    <div class="step"><div>
+      <h3>Let it act</h3>
+      <p>When the plans look right, approve. Every change is then verified against your latency target and rolled back on a miss; the journal records each one.</p>
+      <div class="codebox"><pre>helm -n &lt;your models&gt; upgrade tokengrid oci://ghcr.io/dshakes/charts/tokengrid --version 0.0.1 \
+  --reuse-values --set approve=true</pre></div>
+      <p>More: <a href="#concepts">Concepts</a>, <a href="#records">Records</a>.</p>
+    </div></div>
+    <div class="step"><div>
+      <h3>Give an agent a goal</h3>
+      <p>The operator agent plans, makes one gated change, checks the result and decides the next. Leave off <code>--approve</code> to watch it plan.</p>
+      <div class="codebox"><pre>ant auth login   # or set ANTHROPIC_API_KEY
+tokengrid --curves curves/ operate "Free as many GPUs for batch work as is safe." \
+  --namespace &lt;your models&gt; --prom http://prometheus:9090 --approve</pre></div>
+      <p>More: <a href="#agent">The operator agent</a>, <a href="#clusters">Across clusters</a>.</p>
+    </div></div>
+  </div>
 </section>
 
 <section id="install" data-group="Start here">

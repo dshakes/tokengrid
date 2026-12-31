@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" role="img" aria-labelledby="t d">
+  <title id="t">Tokengrid: the decision plane for LLM inference</title>
+  <desc id="d">Two separate paths. Requests go from apps through the gateway and router to the model servers. Tokengrid sits above: it reads metrics and writes gateway weights, router scorer weights, replicas, autoscaler bounds and batch quota. No request passes through it.</desc>
+  <style>
+    .bg { fill: #0B0C0E; } .card { fill: #111316; stroke: #24272D; } .plane { fill: #1B1710; stroke: #FFB224; }
+    text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; fill: #8D939E; }
+    .t { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 17px; font-weight: 600; fill: #ECEDEF; }
+    .h { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 34px; font-weight: 650; fill: #ECEDEF; letter-spacing: -1px; }
+    .a { fill: #FFB224; } .rq { stroke: #8D939E; stroke-width: 2; fill: none; }
+    .dc { stroke: #FFB224; stroke-width: 1.6; fill: none; stroke-dasharray: 4 6; animation: f 1.2s linear infinite; }
+    .rd { stroke: #8D939E; stroke-width: 1.4; fill: none; stroke-dasharray: 1 6; }
+    .dot { fill: #AEB9C9; }
+    @keyframes f { to { stroke-dashoffset: -10; } }
+    @media (prefers-reduced-motion: reduce) { .dc { animation: none; } }
+  </style>
+  <rect class="bg" width="960" height="470" rx="10"/>
+  <text class="h" x="40" y="62">The decision plane for LLM inference</text>
+  <text x="40" y="92">owns no request path · every write verified, reversible, journaled · agents behind a gate</text>
+
+  <text class="a" x="40" y="138">DECISION PATH</text>
+  <rect class="plane" x="40" y="150" width="880" height="96" rx="6"/>
+  <text class="t" x="60" y="182">tokengrid</text>
+  <g>
+    <rect class="card" x="60" y="196" width="200" height="38" rx="4"/><text class="t" x="160" y="221" text-anchor="middle">Observe</text>
+    <rect class="card" x="273" y="196" width="200" height="38" rx="4"/><text class="t" x="373" y="221" text-anchor="middle">Measure</text>
+    <rect class="card" x="486" y="196" width="200" height="38" rx="4"/><text class="t" x="586" y="221" text-anchor="middle">Decide</text>
+    <rect class="card" x="699" y="196" width="200" height="38" rx="4"/><text class="t" x="799" y="221" text-anchor="middle">Act</text>
+  </g>
+
+  <path class="dc" d="M300 246V340"/><text class="a" x="310" y="286">route weights</text>
+  <path class="dc" d="M480 246V340"/><text class="a" x="490" y="318">scorer weight</text>
+  <path class="dc" d="M650 246V340"/><text class="a" x="640" y="274" text-anchor="end">replicas · bounds</text>
+  <path class="rd" d="M700 340V246"/><text x="710" y="310">metrics</text>
+  <path class="dc" d="M850 246V340"/><text class="a" x="840" y="286" text-anchor="end">quota</text>
+
+  <path class="rq" d="M110 396V420H675V396"/>
+  <circle class="dot" cx="220" cy="420" r="4.5"/><circle class="dot" cx="390" cy="420" r="4.5"/><circle class="dot" cx="570" cy="420" r="4.5"/>
+  <rect class="card" x="40" y="340" width="140" height="56" rx="4"/><text class="t" x="110" y="374" text-anchor="middle">Apps</text>
+  <rect class="card" x="220" y="340" width="160" height="56" rx="4"/><text class="t" x="300" y="364" text-anchor="middle">Gateway</text><text x="300" y="384" text-anchor="middle">LiteLLM</text>
+  <rect class="card" x="400" y="340" width="160" height="56" rx="4"/><text class="t" x="480" y="364" text-anchor="middle">Router</text><text x="480" y="384" text-anchor="middle">llm-d · Dynamo</text>
+  <rect class="card" x="580" y="340" width="180" height="56" rx="4"/><text class="t" x="670" y="364" text-anchor="middle">Model servers</text><text x="670" y="384" text-anchor="middle">vLLM · HPA · KEDA</text>
+  <rect class="card" x="780" y="340" width="140" height="56" rx="4"/><text class="t" x="850" y="364" text-anchor="middle">Batch</text><text x="850" y="384" text-anchor="middle">Kueue</text>
+  <text x="40" y="450">REQUEST PATH · yours, unchanged · none of it crosses Tokengrid</text>
+</svg>
