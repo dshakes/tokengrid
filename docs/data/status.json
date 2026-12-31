@@ -26,8 +26,8 @@
  [
   "Providers",
   "Cheapest-first split, applied to a LiteLLM gateway or to any Gateway API HTTPRoute; requests, failures and tokens per provider from the gateway's metrics; what Anthropic and OpenAI billed, beside the estimate",
-  "lab, CI; HTTPRoute weights applied and rolled back in the lab; with Envoy Gateway serving the route, the GPUs answered 60%, 79% and 19% of 400 requests at weights of 60, 80 and 20; billing against a local stand-in only",
-  "Billing checked against the real provider APIs"
+  "lab, CI; HTTPRoute weights applied and rolled back in the lab; with Envoy Gateway serving the route, the GPUs answered 60%, 79% and 19% of 400 requests at weights of 60, 80 and 20; billing totals against a local stand-in only; the real Anthropic cost endpoint was reached and refused an ordinary key with a clear error that did not carry the key",
+  "A billed total from the real provider APIs: it needs an Anthropic or OpenAI admin key"
  ],
  [
   "Global",
@@ -50,7 +50,7 @@
  [
   "Records",
   "Hash-chained journal, on disk or replicated on NATS JetStream; OpenTelemetry traces; MCP server",
-  "lab; the replicated journal on three NATS servers with one deleted mid-run; over TLS with a token and a private certificate authority it recorded and read back, and was refused with no token, a wrong token, or an untrusted authority; on a NATS server in operator mode it recorded and read back with an issued credentials file, and was refused with none and with one from another operator; the MCP server answered a full protocol session, and Cursor's command line connected with the documented config and listed its four tools (no model-driven call was made through Cursor)",
-  "The MCP server from Codex"
+  "lab; the replicated journal on three NATS servers with one deleted mid-run; over TLS with a token and a private certificate authority it recorded and read back, and was refused with no token, a wrong token, or an untrusted authority; on a NATS server in operator mode it recorded and read back with an issued credentials file, and was refused with none and with one from another operator; the MCP server answered a full protocol session, and Cursor's command line connected with the documented config and listed its four tools (no model-driven call was made through Cursor); Codex called its latency and fleet_report tools against the lab and reported the numbers",
+  "Nothing in this row is unverified"
  ]
 ]
