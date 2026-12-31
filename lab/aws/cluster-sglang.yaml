@@ -1,0 +1,13 @@
+# SGLang on real GPUs: two T4 nodes and one CPU node. About $1.25 an hour; delete it when done:
+#   eksctl delete cluster --name tokengrid-sglang --region us-east-1
+#   eksctl create cluster -f lab/aws/cluster-sglang.yaml --kubeconfig lab/.kubeconfig-aws
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+metadata:
+  name: tokengrid-sglang
+  region: us-east-1
+  tags: { project: tokengrid, purpose: sglang-lab }
+availabilityZones: [us-east-1a, us-east-1b]
+managedNodeGroups:
+  - { name: cpu, instanceType: m5.large, desiredCapacity: 1, volumeSize: 40 }
+  - { name: t4, instanceType: g4dn.xlarge, desiredCapacity: 2, volumeSize: 100, availabilityZones: [us-east-1a] }

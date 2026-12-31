@@ -45,7 +45,7 @@
   "Deploy",
   "Non-root image pinned by digest, Helm chart, least-privilege RBAC, runs as a controller in the cluster",
   "lab: controller and the agent both ran from the chart with approval; image build and chart checks in CI; v0.0.4 published as a GitHub release with binaries for Linux and macOS on x86_64 and arm64, checksums and a cosign bundle for each; image and chart published to ghcr.io with an SBOM and build provenance, both signed, cosign verify passes for each; the install script was run on macOS and in a clean Debian container and refuses a tampered download; the Homebrew formula installed 0.0.4 on macOS arm64 and its test passes; the image runs on x86_64 and arm64, and the chart installed from the registry ran in the arm64 lab",
-  "The Intel macOS binary has only run under Rosetta, not on an Intel Mac"
+  "Nothing in this row is unverified: the Intel macOS binary is now built and run on an Intel runner in the release workflow (the published 0.0.4 one was cross-built and run under Rosetta)"
  ],
  [
   "Records",

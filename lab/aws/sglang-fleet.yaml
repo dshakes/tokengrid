@@ -1,0 +1,54 @@
+# SGLang on real GPUs: one small model on two T4s, with a light steady load, so one replica
+# is spare. Qwen2.5 0.5B Instruct is ungated, so no token is needed.
+apiVersion: v1
+kind: Namespace
+metadata: { name: lab }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: chat-sglang, namespace: lab }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: chat-sglang } }
+  template:
+    metadata:
+      labels: { app: chat-sglang }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8000" }
+    spec:
+      nodeSelector: { node.kubernetes.io/instance-type: g4dn.xlarge }
+      tolerations: [{ key: nvidia.com/gpu, operator: Exists }]
+      containers:
+        - name: sglang
+          image: lmsysorg/sglang:latest
+          command: ["python3", "-m", "sglang.launch_server"]
+          args: ["--model-path", "Qwen/Qwen2.5-0.5B-Instruct", "--served-model-name", "lab/chat", "--host", "0.0.0.0", "--port", "8000", "--enable-metrics"]
+          ports: [{ containerPort: 8000 }]
+          resources: { limits: { nvidia.com/gpu: 1 } }
+          readinessProbe: { httpGet: { path: /health, port: 8000 }, periodSeconds: 5, failureThreshold: 240 }
+          volumeMounts: [{ name: shm, mountPath: /dev/shm }]
+      volumes: [{ name: shm, emptyDir: { medium: Memory, sizeLimit: 2Gi } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: chat-sglang, namespace: lab }
+spec: { selector: { app: chat-sglang }, ports: [{ port: 8000 }] }
+---
+# Two streaming clients: SGLang records time to first token per request.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: loadgen, namespace: lab }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: loadgen } }
+  template:
+    metadata: { labels: { app: loadgen } }
+    spec:
+      nodeSelector: { node.kubernetes.io/instance-type: m5.large }
+      containers:
+        - name: load
+          image: curlimages/curl:8.11.1
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              for i in 1 2; do (while true; do curl -s -o /dev/null -m 60 http://chat-sglang.lab.svc:8000/v1/chat/completions -H 'content-type: application/json' \
+                -d '{"model":"lab/chat","stream":true,"max_tokens":100,"messages":[{"role":"user","content":"Write a short note about GPUs."}]}' || sleep 2; sleep 1; done) & done; wait
