@@ -209,7 +209,7 @@ table("types", ["Type", "Fields", "Made by", "Used by"], [
   ["`Sample`", "`ts, gpu, gpu_type, pod, model, tokens, ttft_ok`", "`prom.rs`, CSV", "everything that decides"],
   ["`Curve`", "model, GPU type, target, measured points, capacity in tokens/s", "`curve.rs`", "planner, replay, placement"],
   ["`Advice` · `Change`", "per model and GPU type: `action, current, gpus_per_replica, pods, proposed, peak_tokens_per_sec, forecast_tokens_per_sec, learned_season_secs, learned_margin_tokens_per_sec, capacity_tokens_per_sec`", "`advise.rs`", "replay, apply, agent"],
-  ["`Placement`", "`method: exact | greedy`, one `Advice` per cluster, gateway weights, `unplaced`, `uncovered`, hourly cost now and placed", "`place.rs`", "`place`, `operate-fleet`"],
+  ["`Placement`", "`method: exact | bounded | greedy` and `gap`, one `Advice` per cluster, gateway weights, `unplaced`, `uncovered`, hourly cost now and placed", "`place.rs`", "`place`, `operate-fleet`"],
   ["`Step`", "`target, model, from, to`", "plan, `set`, gate", "apply loop"],
   ["`Event`", "`proposed · stale · applied · verified · rolled_back · skipped`, each with its step", "apply loop", "journal, exit code, agent"],
   ["`Gate`", "`ranges: (target, min, max)`, `max_changes`, `ordered`", "your flags", "agent runs"],

@@ -1,0 +1,27 @@
+clusters models  GPUs  cover  method            seconds  $/hour now -> placed
+       2     10   106  false  within 17.1672%      0.10  140 -> 93
+place: using the greedy placement: no slot can serve the demand
+       2     10   106  true   greedy               0.00  140 -> 137
+place: using the greedy placement: the solver stopped with no placement (NodeLimit)
+       5     50   628  false  greedy               0.50  667 -> 396
+place: using the greedy placement: the solver stopped with no placement (NodeLimit)
+       5     50   628  true   greedy               1.50  667 -> 647
+      10    200  2754  false  within 6.8771%       2.09  3041 -> 1879
+place: using the greedy placement: the solver stopped with no placement (TimeLimit)
+      10    200  2754  true   greedy               5.02  3041 -> 2978
+place: using the greedy placement: the solver stopped with no placement (TimeLimit)
+      20    500  6429  false  greedy               5.05  6758 -> 4161
+place: using the greedy placement: the solver stopped with no placement (TimeLimit)
+      20    500  6429  true   greedy               5.07  6758 -> 6700
+place: using the greedy placement: the solver stopped with no placement (TimeLimit)
+      30   1000 13038  false  greedy               5.11  13501 -> 8202
+place: using the greedy placement: the solver stopped with no placement (TimeLimit)
+      30   1000 13038  true   greedy               5.22  13501 -> 13388
+place: using the greedy placement: the solver stopped with no placement (TimeLimit)
+      50   2000 26283  false  greedy               5.50  27472 -> 16800
+place: using the greedy placement: the solver stopped with no placement (TimeLimit)
+      50   2000 26283  true   greedy               5.78  27472 -> 27177
+place: using the greedy placement: the solver stopped with no placement (TimeLimit)
+     100   5000 65461  false  greedy               7.13  68972 -> 41971
+place: using the greedy placement: the solver stopped with no placement (TimeLimit)
+     100   5000 65461  true   greedy              17.61  68972 -> 68286

@@ -142,5 +142,11 @@
   "The checks said vLLM while reading SGLang.",
   "With the SGLang preset on, the first-run checks still named vLLM in every line and every fix, on a cluster that had no vLLM in it.",
   "The checks name the model server that was chosen."
+ ],
+ [
+  "Found by measuring",
+  "The exact placement was rarely exact.",
+  "Timing the placement on synthetic fleets showed the integer program running out of its limits on as few as ten models, whenever the same model ran on the same GPU type in several clusters. Its best answer so far was thrown away and the greedy one used, with nothing in the output to say how far from the optimum that was.",
+  "The search starts from the greedy answer, and an answer stopped at a limit is kept and reported as bounded, with the share it can cost over the optimum. Proving the optimum on such fleets is still open."
  ]
 ]

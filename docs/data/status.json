@@ -14,8 +14,8 @@
  [
   "Advise",
   "Replicas from forecast demand, with the season and the safety margin learned from each model's own history; replay; backtest",
-  "lab, CI; the learned forecast on synthetic series, and in a five-hour lab run where the season was learned and not given: the model slept 29 of 55 minutes, none of its 5 requests failed, and after its traffic stopped it was not woken again",
-  "The learned forecast on production traffic"
+  "lab, CI; the learned forecast on synthetic series, and in a five-hour lab run where the season was learned and not given: the model slept 29 of 55 minutes, none of its 5 requests failed, and after its traffic stopped it was not woken again; a backtest on Microsoft's public Azure LLM traces (a week each of a conversation and a code service, 44 million requests): sized five minutes ahead it was short in 1 of 2,303 steps on one and none on the other, using 81% and 77% of the GPU-hours of sizing once for the peak, while a fixed daily season was short in 2 and none, using 74% and 58%, so on this traffic the learned policy was the more cautious and the more expensive",
+  "The forecast driving a live production fleet"
  ],
  [
   "Act on GPUs",
@@ -31,9 +31,9 @@
  ],
  [
   "Global",
-  "Exact placement across clusters and GPU types (an integer program, greedy as the fallback), with optional cover for losing a cluster; what to reserve",
-  "lab with two clusters: measured, placed, applied, traffic moved; the published v0.0.1 chart and image run as an in-cluster hub that applied a cover plan across both",
-  "Solve time on a large fleet"
+  "Least-cost placement across clusters and GPU types: an integer program that starts from the greedy answer and reports whether its result is proven, within a stated bound, or the greedy fallback; optional cover for losing a cluster; what to reserve",
+  "lab with two clusters: measured, placed, applied, traffic moved; the published v0.0.1 chart and image run as an in-cluster hub that applied a cover plan across both; solve time on synthetic fleets from 106 to 65,461 GPUs: an answer in 10 seconds or less at every size, but the optimum was proven on none of them (two came back within 17% and 7% of it, the rest fell back to greedy)",
+  "A proven optimum on fleets where the same model runs on the same GPU type in several clusters"
  ],
  [
   "Agent",

@@ -33,6 +33,9 @@ use crate::{STEP_SECS, Sample};
 pub enum Method {
     /// The solver proved no placement meeting every constraint costs less.
     Exact,
+    /// The solver's best placement when a limit stopped it short of the proof;
+    /// [`Placement::gap`] bounds what it can cost over the optimum.
+    Bounded,
     /// The solver found none; this is the greedy best effort.
     Greedy,
 }
@@ -40,6 +43,10 @@ pub enum Method {
 #[derive(Debug, Serialize)]
 pub struct Placement {
     pub method: Method,
+    /// With [`Method::Bounded`]: the placement costs at most this share more than
+    /// the optimum (0.01 is 1%).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gap: Option<f64>,
     /// One advice file per cluster, for that cluster's own `apply`.
     pub clusters: BTreeMap<String, Advice>,
     /// Share of each model's traffic per cluster, out of 100, for the gateway in front.
@@ -88,7 +95,9 @@ const TIME_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 120 } else { 5 
 
 /// Replicas per slot at the least hourly cost: at most `free` GPUs per cluster
 /// and type, each demand (plus headroom) met, and with `cover` each demand also
-/// met without any one cluster. Errors when that is infeasible or not proven.
+/// met without any one cluster. The search starts from `start` when given. With
+/// the replicas, `None` when no placement costs less, or the share it may cost
+/// over the optimum when a limit stopped the proof. Errors when there is none.
 ///
 /// ponytail: one program for the whole fleet, so one model that cannot be met
 /// leaves every model to greedy. Solve with shortfall variables if that bites.
@@ -97,13 +106,16 @@ fn exact<'a>(
     free: &BTreeMap<(&str, &str), usize>,
     headroom: f64,
     cover: bool,
-) -> Result<BTreeMap<Slot<'a>, usize>> {
+    start: Option<&BTreeMap<Slot<'a>, usize>>,
+) -> Result<(BTreeMap<Slot<'a>, usize>, Option<f64>)> {
     let gpus = |site: (&str, &str)| {
         i32::try_from(free.get(&site).copied().unwrap_or(0)).context("too many GPUs in one cluster")
     };
     let mut problem = Problem::new(OptimizationDirection::Minimize);
     let mut sites: BTreeMap<(&str, &str), Vec<(Variable, f64)>> = BTreeMap::new();
     let mut vars: Vec<(Slot<'a>, Variable)> = Vec::new();
+    // A first answer for the solver to improve on.
+    let mut hint: Vec<(Variable, f64)> = Vec::new();
     for need in needs {
         let mut own: Vec<(&str, Variable, f64)> = Vec::new();
         for c in &need.slots {
@@ -118,8 +130,14 @@ fn exact<'a>(
             // Replicas already running are a hair cheaper than new ones, so
             // that among equal optima the one moving least wins.
             let held = i32::try_from(c.held).unwrap_or(room).min(room);
+            let mut given = start
+                .and_then(|s| s.get(&c.slot))
+                .and_then(|n| i32::try_from(*n).ok())
+                .unwrap_or(0);
             for (most, cost) in [(held, cost * (1.0 - 1e-6)), (room, cost)] {
                 let var = problem.add_integer_var(cost, (0.0, f64::from(most)));
+                hint.push((var, f64::from(given.min(most))));
+                given -= given.min(most);
                 sites.entry(site).or_default().push((var, f64::from(each)));
                 own.push((c.slot.0, var, c.capacity));
                 vars.push((c.slot, var));
@@ -155,7 +173,7 @@ fn exact<'a>(
         }
     }
     if vars.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok((BTreeMap::new(), None));
     }
     for (site, row) in &sites {
         problem.add_constraint(row.as_slice(), ComparisonOp::Le, f64::from(gpus(*site)?));
@@ -163,20 +181,35 @@ fn exact<'a>(
     let mut options = SolveOptions::default();
     options.node_limit = Some(NODE_LIMIT);
     options.time_limit = Some(TIME_LIMIT);
-    let solution = problem
+    options.warm_start = start.map(|_| hint);
+    let outcome = problem
         .solve_with(options)
-        .context("solving the placement")?
+        .context("solving the placement")?;
+    let stopped = outcome.termination_reason();
+    let solution = outcome
         .into_solution()
         .ok()
-        .filter(|s| s.status() == SolutionStatus::Optimal)
-        .context("no proven optimum within the solver's limits")?;
+        .with_context(|| format!("the solver stopped with no placement ({stopped:?})"))?;
+    // Stopped at a limit: the answer is valid, and the gap bounds what it can cost
+    // over the optimum. Found by examples/solve_time.rs: near-equal costs kept a
+    // ten-model fleet from ever being proven, and its answer was thrown away.
+    let gap = if solution.status() == SolutionStatus::Optimal {
+        None
+    } else {
+        Some(
+            solution
+                .gap()
+                .filter(|g| g.is_finite())
+                .context("the solver gave no bound")?,
+        )
+    };
     let mut replicas = BTreeMap::new();
     for (slot, var) in vars {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let n = solution.var_value(var).round().max(0.0) as usize;
         *replicas.entry(slot).or_default() += n;
     }
-    Ok(replicas)
+    Ok((replicas, gap))
 }
 
 /// `prices` is the hourly cost of one GPU by type; a missing type costs 1.
@@ -382,15 +415,29 @@ fn solve(
     }
 
     let mut method = Method::Greedy;
+    let mut bound = None;
+    // Greedy's answer for the solver to start from, when it placed everything.
+    let whole: Option<BTreeMap<Slot, usize>> =
+        (unplaced.is_empty() && uncovered.is_empty()).then(|| {
+            proposed
+                .iter()
+                .filter_map(|(slot, n)| Some((*slot, (*n)?)))
+                .collect()
+        });
     if use_solver {
         // A panic inside the solver must not take the controller down: greedy stands.
         let solved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            exact(&needs, &pool, headroom, cover)
+            exact(&needs, &pool, headroom, cover, whole.as_ref())
         }))
         .unwrap_or_else(|_| Err(anyhow::anyhow!("the solver panicked")));
         match solved {
-            Ok(replicas) => {
-                method = Method::Exact;
+            Ok((replicas, gap)) => {
+                method = if gap.is_some() {
+                    Method::Bounded
+                } else {
+                    Method::Exact
+                };
+                bound = gap;
                 let count = |slot: &Slot| replicas.get(slot).copied().unwrap_or(0);
                 let (mut greedy_cost, mut exact_cost) = (0.0, 0.0);
                 for (slot, n) in &proposed {
@@ -417,6 +464,7 @@ fn solve(
 
     let mut out = Placement {
         method,
+        gap: bound,
         clusters: BTreeMap::new(),
         weights: BTreeMap::new(),
         unplaced,
@@ -690,6 +738,33 @@ mod tests {
 
     fn priced(prices: &[(&str, f64)]) -> BTreeMap<String, f64> {
         prices.iter().map(|(t, p)| ((*t).to_owned(), *p)).collect()
+    }
+
+    #[test]
+    fn the_same_model_in_many_clusters_still_gets_an_answer_no_dearer_than_greedy() {
+        // Equal choices are what the search wanders among: twelve models, each on
+        // both types in all three clusters, at about 60% of what they hold.
+        let (mut gpus, mut curves) = (Vec::new(), Vec::new());
+        let names: Vec<String> = (0..12).map(|m| format!("m{m}")).collect();
+        for (m, name) in names.iter().enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let (big, small) = (190.0 + 17.0 * m as f64, 90.0 + 11.0 * m as f64);
+            curves.push(curve(name, "Big", big));
+            curves.push(curve(name, "Small", small));
+            for cluster in ["a", "b", "c"] {
+                gpus.push((cluster, "Big", name.as_str(), big * 0.6 * 300.0));
+                gpus.push((cluster, "Small", name.as_str(), small * 0.6 * 300.0));
+            }
+        }
+        let s = fleet(&gpus);
+        let prices = priced(&[("Big", 1.0), ("Small", 0.6)]);
+        let greedy = solve(&s, &curves, &prices, 0.2, None, false, false);
+        let p = place(&s, &curves, &prices, 0.2, None, false);
+        assert_ne!(p.method, Method::Greedy);
+        assert_eq!(p.method == Method::Bounded, p.gap.is_some());
+        assert!(p.gap.is_none_or(|g| (0.0..1.0).contains(&g)));
+        assert!(p.hourly_cost_placed <= greedy.hourly_cost_placed + 1e-9);
+        assert!(p.unplaced.is_empty());
     }
 
     #[test]
